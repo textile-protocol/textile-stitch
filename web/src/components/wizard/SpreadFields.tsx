@@ -7,6 +7,7 @@
 
 import { SpreadField } from '../SettingsForm'
 import { BPS_LIMIT, SPREAD_BANDS, SpreadExample, parseBps } from '../SpreadExample'
+import { sideText } from '../../spreadUnits'
 import type { Spread } from '../../types'
 import { useFeedMid } from './useFeedMid'
 
@@ -40,27 +41,22 @@ export default function SpreadFields({
   onChange: (next: Spreads) => void
 }) {
   const feed = useFeedMid(feedUrl)
+  // The base is the pool's collateral, the token the bot buys and sells.
+  const buyText = sideText('buy', symbols?.base ?? null)
+  const sellText = sideText('sell', symbols?.base ?? null)
   return (
     <>
       <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
         <SpreadField
-          label="Buy spread"
-          hint={
-            symbols
-              ? `How much less than the mid the bot pays for ${symbols.base}.`
-              : 'How much less than the mid the bot pays.'
-          }
+          label={buyText.label}
+          hint={buyText.hint}
           value={spreads.buy}
           disabled={false}
           onChange={(v) => onChange({ ...spreads, buy: v })}
         />
         <SpreadField
-          label="Sell spread"
-          hint={
-            symbols
-              ? `How much more than the mid the bot charges for ${symbols.base}.`
-              : 'How much more than the mid the bot charges.'
-          }
+          label={sellText.label}
+          hint={sellText.hint}
           value={spreads.sell}
           disabled={false}
           onChange={(v) => onChange({ ...spreads, sell: v })}

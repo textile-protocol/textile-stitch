@@ -12,10 +12,15 @@ import type { Spread } from './types'
 
 export type Side = 'buy' | 'sell'
 
-/** The two token symbols in a pool label like `cNGN / USDT` or `cNGN → USDT`,
- * or null for a custom pool labelled by addresses. */
+/** The two token symbols in a pool label, collateral first, or null for a
+ * custom pool labelled by addresses. Shipped presets write `cNGN / USDT`; the
+ * registry writes `cNGN → USDT` on its older rows and `wCOP ↔ USDT` on its
+ * newer ones, which is most of them. Same separators as `split_pair_name` in
+ * the panel's backend, so a name that reads there reads here. */
 export function pairSymbols(label: string): { collateral: string; debt: string } | null {
-  const [collateral, debt, ...rest] = label.split(/\s*(?:\/|→)\s*/).map((s) => s.trim())
+  const [collateral, debt, ...rest] = label
+    .split(/\s*(?:\/|↔|⇄|<->|→|->)\s*/)
+    .map((s) => s.trim())
   const symbol = (p: string | undefined): p is string =>
     !!p && !p.includes('…') && !p.startsWith('0x')
   if (rest.length > 0 || !symbol(collateral) || !symbol(debt)) return null
@@ -26,6 +31,34 @@ export function pairSymbols(label: string): { collateral: string; debt: string }
 export function absoluteUnit(label: string): string {
   const symbols = pairSymbols(label)
   return symbols ? `${symbols.collateral} per ${symbols.debt}` : 'collateral per debt'
+}
+
+/**
+ * A side's field label and hint. Both say who trades: "Buy spread" alone reads
+ * as the taker's buy as easily as the bot's, and the two are opposite sides.
+ * `token` is the collateral, or null on a pool with no symbols. Settings and
+ * the add-bot wizard both take their wording from here, so they can't drift.
+ */
+export function sideText(side: Side, token: string | null): { label: string; hint: string } {
+  if (side === 'buy')
+    return token
+      ? {
+          label: `Spread when the bot buys ${token}`,
+          hint: `A taker is selling ${token}. How much less than the mid the bot pays for it.`,
+        }
+      : {
+          label: 'Spread when the bot buys',
+          hint: 'A taker is selling. How much less than the mid the bot pays.',
+        }
+  return token
+    ? {
+        label: `Spread when the bot sells ${token}`,
+        hint: `A taker is buying ${token}. How much more than the mid the bot charges for it.`,
+      }
+    : {
+        label: 'Spread when the bot sells',
+        hint: 'A taker is buying. How much more than the mid the bot charges.',
+      }
 }
 
 /** The bps price (debt per collateral) of a side: what `bid_price` and

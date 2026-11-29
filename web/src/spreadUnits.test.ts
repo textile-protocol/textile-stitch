@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { absoluteUnit, formatRate, pairSymbols, sideQuote, switchUnit } from './spreadUnits'
+import {
+  absoluteUnit,
+  formatRate,
+  pairSymbols,
+  sideQuote,
+  sideText,
+  switchUnit,
+} from './spreadUnits'
 
 // The feed publishes USDT per cNGN; 1530 cNGN per USDT.
 const MID = 1 / 1530
@@ -9,9 +16,36 @@ describe('pairSymbols', () => {
     expect(pairSymbols('cNGN / USDT')).toEqual({ collateral: 'cNGN', debt: 'USDT' })
     expect(pairSymbols('cNGN → USDT')).toEqual({ collateral: 'cNGN', debt: 'USDT' })
   })
+  it('reads the double arrow the newer registry rows use', () => {
+    expect(pairSymbols('wCOP ↔ USDT')).toEqual({ collateral: 'wCOP', debt: 'USDT' })
+    expect(absoluteUnit('wCOP ↔ USDT')).toBe('wCOP per USDT')
+    // Collateral first, whichever side the dollar is on.
+    expect(absoluteUnit('USDT ↔ cNGN')).toBe('USDT per cNGN')
+  })
+  it('takes every separator the panel backend does', () => {
+    for (const separator of ['/', '↔', '⇄', '<->', '→', '->'])
+      expect(pairSymbols(`wMXN ${separator} USDT`)).toEqual({ collateral: 'wMXN', debt: 'USDT' })
+  })
   it('gives up on an address label', () => {
     expect(pairSymbols('0x1234…abcd / 0x5678…ef01')).toBeNull()
     expect(absoluteUnit('0x1234…abcd / 0x5678…ef01')).toBe('collateral per debt')
+  })
+})
+
+describe('sideText', () => {
+  it('says the bot is the one buying or selling, and what', () => {
+    expect(sideText('buy', 'wCOP')).toEqual({
+      label: 'Spread when the bot buys wCOP',
+      hint: 'A taker is selling wCOP. How much less than the mid the bot pays for it.',
+    })
+    expect(sideText('sell', 'wCOP')).toEqual({
+      label: 'Spread when the bot sells wCOP',
+      hint: 'A taker is buying wCOP. How much more than the mid the bot charges for it.',
+    })
+  })
+  it('still names the bot on a pool with no symbols', () => {
+    expect(sideText('buy', null).label).toBe('Spread when the bot buys')
+    expect(sideText('sell', null).label).toBe('Spread when the bot sells')
   })
 })
 

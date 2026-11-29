@@ -30,6 +30,7 @@ import {
   formatRate,
   pairSymbols,
   sideQuote,
+  sideText,
   switchUnit,
   type Side,
 } from '../spreadUnits'
@@ -586,15 +587,16 @@ function SpreadSides({
       mid={mid}
       minSpreadBps={draft.minSpreadBps}
       unit={unit}
-      collateral={symbols?.collateral ?? 'collateral'}
     />
   )
+  const buyText = sideText('buy', symbols?.collateral ?? null)
+  const sellText = sideText('sell', symbols?.collateral ?? null)
   return (
     <div className="space-y-4">
       <div className="grid gap-4 sm:grid-cols-2">
         <SpreadField
-          label="Buy spread"
-          hint="How far below the mid the bot bids."
+          label={buyText.label}
+          hint={buyText.hint}
           value={draft.buy}
           disabled={!loaded.editable}
           onChange={(v) => set('buy', v)}
@@ -602,8 +604,8 @@ function SpreadSides({
           preview={preview('buy')}
         />
         <SpreadField
-          label="Sell spread"
-          hint="How far above the mid the bot asks."
+          label={sellText.label}
+          hint={sellText.hint}
           value={draft.sell}
           disabled={!loaded.editable}
           onChange={(v) => set('sell', v)}
@@ -688,23 +690,24 @@ function SpreadPreview({
   mid,
   minSpreadBps,
   unit,
-  collateral,
 }: {
   side: Side
   spread: Spread
   mid: number | null
   minSpreadBps: string
   unit: string
-  collateral: string
 }) {
   if (mid === null || spread.value.trim() === '') return null
   const quote = sideQuote(side, spread, mid, minSpreadBps)
   if (!quote) return <span className="text-warning">This spread doesn't price at the current mid.</span>
+  // "Pays less" and "charges more", not "below" and "above": in collateral per
+  // debt the bid is the higher number, so "below mid" sat next to a rate above it.
   return (
     <span className="tabular-nums">
-      {side === 'buy' ? 'Buys' : 'Sells'} {collateral} at{' '}
+      The bot {side === 'buy' ? 'buys' : 'sells'} at{' '}
       <span className="font-bold text-muted">{formatRate(quote.rate)}</span> {unit} ·{' '}
-      {quote.bps.toFixed(1)} bps {side === 'buy' ? 'below' : 'above'} mid
+      {side === 'buy' ? 'pays' : 'charges'} {quote.bps.toFixed(1)} bps{' '}
+      {side === 'buy' ? 'less' : 'more'} than the mid
       {quote.floored && ' (minimum spread)'}
     </span>
   )
