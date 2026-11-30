@@ -106,6 +106,14 @@ COPM/USDT feed prices off Colombia's SET-FX spot market, which trades Mon-Fri
 `timestamp`) and Stitch stops quoting the pool, which is the default and
 doesn't change.
 
+FX feeds are the other kind. Textile's custom HTTP feeds that price off
+interbank FX (the JPYdf feed's Coinbase USD/JPY, for one) keep answering over
+the FX weekend, Friday 17:00 to Sunday 17:00 New York, with the Friday close
+and a fresh `timestamp`. On an `offHours=1` request a feed marked FX weekdays
+on `/s/admin/price-sources` is labelled `held` over that window, with
+`marketAt` at the Friday close, so the `held_*` settings below apply. It
+never sends `offshore`. Feed-switch URLs (`feedSwitch=…`) get the label too.
+
 A pool can opt in to quoting the feed's off-hours fallback instead, wider and
 smaller, with an `off_hours` block:
 

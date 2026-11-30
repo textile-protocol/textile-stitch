@@ -486,6 +486,8 @@ the closer, modules and the public ladder are refused alongside it. See
 
 A feed priced off a market with trading hours (COPM/USDT prices off SET-FX,
 Mon-Fri 08:00-13:00 Bogota) goes stale outside them, and Stitch stops quoting.
+An FX feed marked FX weekdays (JPYdf's Coinbase USD/JPY) keeps answering over
+the FX weekend instead, and is labelled `held` from the Friday close.
 A pool with a `[pools.off_hours]` block asks the feed for its off-hours price
 (`offHours=1`) and keeps quoting it with extra spread on both sides and a
 per-side size cap: `offshore_extra_bps`, `held_extra_bps`,
