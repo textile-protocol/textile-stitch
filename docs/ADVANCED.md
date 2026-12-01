@@ -98,6 +98,29 @@ clamps, and one priced on a clamp doesn't once the gap has grown past its
 extra. A `clampGapBps` that isn't a number between 0 and 500 keeps the pool
 dark. The jump guard judges a clamped print like a live one.
 
+#### Adjusted centers (`centerAdjustment=1`)
+
+Textile's `/price` can serve a center that an admin moved by hand, but only to
+a feed that asks for it with `centerAdjustment=1`. Without the flag the feed
+serves the market, as before. On cNGN it adds the additional center
+adjustment (NGN) on top of the live one every cNGN feed serves. On COPM it
+moves the COPM per USDT center by the COPM adjustment (bps, set on
+`/s/admin/copm-pricing`).
+
+```toml
+[[pools]]
+feed_url = "https://api.textilecredit.com/price?pair=copm-usdt&chainId=42220&centerAdjustment=1"
+```
+
+The print carries the market price beside it as `unadjustedPrice`. Spreads
+apply around the adjusted `price`, so both sides can sit on one side of the
+market: with the COPM adjustment at -15 bps, `buy_offset_bps = 0` and
+`sell_offset_bps = 5` buy COPM about 15 bps above the market price and sell it
+about 20 bps above. The price guard checks orders against the print Stitch
+reads, the adjusted one, and a saved change moves that print at once, well
+inside the default jump guard. A Live inventory curve quotes around
+`unadjustedPrice`, so the adjustment doesn't move it.
+
 #### Off-hours quoting (session-bound feeds)
 
 Some feeds price off a market that only trades in a session. Textile's
