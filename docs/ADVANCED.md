@@ -105,7 +105,7 @@ a feed that asks for it with `centerAdjustment=1`. Without the flag the feed
 serves the market, as before. On cNGN it adds the additional center
 adjustment (NGN) on top of the live one every cNGN feed serves. On COPM it
 moves the COPM per USDT center by the COPM adjustment (bps, set on
-`/s/admin/copm-pricing`).
+Price adjustment → COPM in the admin panel).
 
 ```toml
 [[pools]]
