@@ -506,7 +506,7 @@ pub(crate) mod testkit {
 
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, MutexGuard};
 
     use axum::body::Body;
     use axum::http::{header, Request, StatusCode};
@@ -568,7 +568,19 @@ pub(crate) mod testkit {
         pub docker: Arc<FakeDocker>,
         pub root: PathBuf,
         pub token: String,
+        /// Held by process-runtime harnesses for the whole test. See
+        /// [`PROCESS_ENV`].
+        process_env: Option<MutexGuard<'static, ()>>,
     }
+
+    /// A process-runtime panel counts a credential the child would inherit
+    /// from the panel's own environment (`rfq_key_reaches_bot`), so the
+    /// answer depends on process-global state. Cargo runs tests on parallel
+    /// threads: one test setting `STITCH_RFQ_API_KEY` would make another,
+    /// concurrent process-mode test see a key it never wrote. Every
+    /// process-mode harness holds this lock, so they run one at a time and
+    /// only the test holding it may touch that environment.
+    static PROCESS_ENV: Mutex<()> = Mutex::new(());
 
     /// An app with a fake Docker, a fresh bots root, and a live session.
     pub fn harness(tag: &str) -> Harness {
@@ -597,7 +609,11 @@ pub(crate) mod testkit {
     /// Bots run as child processes that inherit the panel env and get their
     /// `stitch.env` applied, which changes what counts as a live credential.
     pub fn harness_process(tag: &str) -> Harness {
+        // A test that panicked while holding the lock leaves nothing behind
+        // that matters here (its env guard already reverted), so poison is ignored.
+        let process_env = PROCESS_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let mut h = harness(tag);
+        h.process_env = Some(process_env);
         let mut cfg = (*h.state.cfg).clone();
         cfg.runtime = crate::panel::PanelRuntime::Process;
         h.state.cfg = std::sync::Arc::new(cfg);
@@ -622,10 +638,35 @@ pub(crate) mod testkit {
             docker,
             root,
             token,
+            process_env: None,
+        }
+    }
+
+    /// Sets an environment variable for as long as the returned guard lives,
+    /// removing it on drop (panics included).
+    #[must_use]
+    pub struct InheritedEnv(&'static str);
+
+    impl Drop for InheritedEnv {
+        fn drop(&mut self) {
+            std::env::remove_var(self.0);
         }
     }
 
     impl Harness {
+        /// Puts `key=value` in the panel's own environment, as if the panel
+        /// had been launched with it. Only a process-runtime harness may do
+        /// this: it holds [`PROCESS_ENV`], so no other process-mode test can
+        /// read the variable meanwhile.
+        pub fn inherit_env(&self, key: &'static str, value: &str) -> InheritedEnv {
+            assert!(
+                self.process_env.is_some(),
+                "inherit_env needs harness_process, which serializes env access"
+            );
+            std::env::set_var(key, value);
+            InheritedEnv(key)
+        }
+
         /// Send a request carrying the harness's session cookie.
         pub async fn send(&self, req: Request<Body>) -> (StatusCode, String) {
             let (mut parts, body) = req.into_parts();

@@ -2171,12 +2171,12 @@ mod tests {
             "STITCH_PRIVATE_KEY_FILE='stitch.key'\nSTITCH_RFQ_API_KEY=\n",
         )
         .unwrap();
-        std::env::set_var("STITCH_RFQ_API_KEY", "tx_live_inherited");
+        let inherited = h.inherit_env("STITCH_RFQ_API_KEY", "tx_live_inherited");
 
         let (status, body) = h
             .post_json("/api/bots/bot-a/start", serde_json::json!({}))
             .await;
-        std::env::remove_var("STITCH_RFQ_API_KEY");
+        drop(inherited);
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("Connect this bot"), "{body}");
     }
