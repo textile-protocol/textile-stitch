@@ -823,6 +823,7 @@ pub fn requested_rfq_staleness_secs(feed: &FeedConfig, pool: &PoolConfig) -> u64
 /// operator noticing, so the list errs toward being short.
 const LIVE_FETCHED_PAIRS: &[&str] = &[
     "brla-usdt",
+    "celo-usdt",
     "copm-usdt",
     "gd-cngn",
     "gd-usdt",
@@ -833,6 +834,7 @@ const LIVE_FETCHED_PAIRS: &[&str] = &[
     "tesouro-usdc",
     "tesouro-usdt",
     "usdc-usdt",
+    "usdt-celo",
     "wars-usdt",
     "wbrl-usdt",
     "weth-usdt",
