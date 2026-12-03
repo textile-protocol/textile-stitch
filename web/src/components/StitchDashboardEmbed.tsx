@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { watchHostFocus } from '../hostFocus'
 
 const DATAROOM_ORIGIN = 'https://dataroom.textilecredit.com'
 const DATAROOM_STITCH_DASHBOARD = `${DATAROOM_ORIGIN}/stitch-dashboard/`
@@ -49,6 +50,16 @@ export default function StitchDashboardEmbed({
 }) {
   const [heightPx, setHeightPx] = useState(INITIAL_IFRAME_HEIGHT_PX)
   const frameKey = `${botName ?? ''}:${wallet ?? ''}`
+  const frameRef = useRef<HTMLIFrameElement>(null)
+
+  // The dashboard slows its polling while the panel window isn't focused, but
+  // it can't see that from inside the frame, so tell it (see ../hostFocus).
+  useEffect(() => {
+    if (!wallet) return
+    return watchHostFocus(window, document, (message) =>
+      frameRef.current?.contentWindow?.postMessage(message, DATAROOM_ORIGIN),
+    )
+  }, [wallet, frameKey])
 
   useEffect(() => {
     if (!wallet) return
@@ -78,6 +89,7 @@ export default function StitchDashboardEmbed({
     <section className="overflow-hidden rounded-xl border border-line-soft bg-[#22242a]">
       <iframe
         key={frameKey}
+        ref={frameRef}
         title="Stitch dashboard"
         src={dashboardUrl(wallet, botName)}
         className="block w-full border-0"
