@@ -152,6 +152,21 @@ pub fn catalog() -> &'static [Corridor] {
     CORRIDORS
 }
 
+/// A chain's operator-facing name, or `None` for a chain we can't name.
+///
+/// The catalog names the chains it ships a preset on. Textile's API lists
+/// corridors on chains the binary ships no preset for (Polygon today), so fall
+/// back to the ERC-8004 chain table, which names every mainnet the panel can
+/// register on. Without that fallback a Polygon bot's subtitle and error text
+/// read "chain 137".
+pub fn network_label(chain_id: u64) -> Option<&'static str> {
+    CORRIDORS
+        .iter()
+        .find(|c| c.chain_id == chain_id)
+        .map(|c| c.network_label)
+        .or_else(|| crate::chain::erc8004::registry_for_chain(chain_id).map(|r| r.network))
+}
+
 /// Corridors an operator can actually stand a bot up on right now — the catalog
 /// minus anything still `pending_deploy`. A pending corridor's preset points at
 /// a zero reactor, so a bot built from it would quote into nothing while looking
@@ -402,6 +417,19 @@ mod tests {
                 c.id
             );
         }
+    }
+
+    #[test]
+    fn network_label_names_api_only_chains_and_prefers_the_catalog() {
+        // Polygon has no shipped preset, but the API lists corridors there.
+        assert!(catalog().iter().all(|c| c.chain_id != 137), "test premise");
+        assert_eq!(network_label(137), Some("Polygon"));
+        // A catalog chain keeps the catalog's spelling.
+        for c in catalog() {
+            let first = catalog().iter().find(|x| x.chain_id == c.chain_id).unwrap();
+            assert_eq!(network_label(c.chain_id), Some(first.network_label));
+        }
+        assert_eq!(network_label(999_999), None);
     }
 
     #[test]

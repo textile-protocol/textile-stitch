@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Textile, Inc.
-//! Block-explorer URLs for the chains the corridor catalog ships.
+//! Block-explorer URLs for the chains the corridor catalog ships, plus the
+//! ones Textile's API lists corridors on without a shipped preset (Polygon).
 //!
 //! The panel uses this to link a hot-wallet operator address. A corridor on a
 //! chain that isn't in this map gets no link — never a guessed host.
@@ -10,6 +11,7 @@ pub fn explorer_base_url(chain_id: u64) -> Option<&'static str> {
     Some(match chain_id {
         1 => "https://etherscan.io",
         56 => "https://bscscan.com",
+        137 => "https://polygonscan.com",
         97 => "https://testnet.bscscan.com",
         8453 => "https://basescan.org",
         84532 => "https://sepolia.basescan.org",
@@ -64,6 +66,10 @@ mod tests {
         assert_eq!(
             address_explorer_url(1, ADDR).as_deref(),
             Some("https://etherscan.io/address/0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266")
+        );
+        assert_eq!(
+            address_explorer_url(137, ADDR).as_deref(),
+            Some("https://polygonscan.com/address/0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266")
         );
         assert_eq!(
             address_explorer_url(4663, ADDR).as_deref(),

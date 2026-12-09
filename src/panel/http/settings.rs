@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::changes;
 use super::logs::{self, WalletClaim};
-use super::{require_editable, ApiError, AppState};
+use super::{network_name, require_editable, ApiError, AppState};
 use crate::changelog::{Origin, Source};
 use crate::config::Config;
 use crate::panel::auth::Identity;
@@ -861,17 +861,6 @@ pub async fn update(
 #[serde(rename_all = "camelCase")]
 pub struct AddPoolBody {
     pub corridor_id: String,
-}
-
-/// A chain's operator-facing name, from the shipped catalog. Falls back to the
-/// number for a chain this binary ships no corridor on, which is the only case
-/// where an operator has to see one.
-pub(super) fn network_name(chain_id: u64) -> String {
-    setup::catalog()
-        .iter()
-        .find(|c| c.chain_id == chain_id)
-        .map(|c| c.network_label.to_string())
-        .unwrap_or_else(|| format!("chain {chain_id}"))
 }
 
 /// Append a same-chain catalog corridor as another `[[pools]]` entry. Restarts

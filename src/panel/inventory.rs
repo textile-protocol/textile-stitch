@@ -769,12 +769,9 @@ fn fleet_corridor_label(
     corridor: Option<&setup::CorridorIdentity>,
     chain_id: u64,
 ) -> Option<String> {
-    let network = corridor.map(|c| c.network_label.clone()).or_else(|| {
-        setup::catalog()
-            .iter()
-            .find(|c| c.chain_id == chain_id)
-            .map(|c| c.network_label.to_string())
-    });
+    let network = corridor
+        .map(|c| c.network_label.clone())
+        .or_else(|| setup::network_label(chain_id).map(str::to_string));
     if pools > 1 {
         return Some(match network {
             Some(net) => format!("{pools} corridors on {net}"),
@@ -829,12 +826,7 @@ pub fn summarise(
         network_label: corridor
             .as_ref()
             .map(|c| c.network_label.clone())
-            .or_else(|| {
-                setup::catalog()
-                    .iter()
-                    .find(|c| c.chain_id == parsed.chain_id)
-                    .map(|c| c.network_label.to_string())
-            }),
+            .or_else(|| setup::network_label(parsed.chain_id).map(str::to_string)),
         operator_address: operator_address(&signer, config_path),
         signer: signer_label(&signer).to_string(),
         // Already validated as an address by `from_toml`. Reparsed rather than

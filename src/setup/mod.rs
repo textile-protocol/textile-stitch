@@ -17,7 +17,7 @@ pub mod writer;
 
 pub use catalog::{
     catalog, config_identity, deployable_catalog, find_corridor, identify_corridor, identify_pair,
-    pair_of_config, pool_identity, Corridor, CorridorEntry, CorridorIdentity,
+    network_label, pair_of_config, pool_identity, Corridor, CorridorEntry, CorridorIdentity,
 };
 pub use custom::CustomCorridor;
 pub use explorer::{address_explorer_url, explorer_base_url};

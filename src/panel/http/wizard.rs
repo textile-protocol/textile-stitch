@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
-use super::{bots, ApiError, AppState};
+use super::{bots, network_name, ApiError, AppState};
 use crate::panel::{naming, provision};
 use crate::pricing::feed::{HttpFeed, PriceFeed};
 use crate::pricing::tick::is_price_usable;
@@ -618,7 +618,7 @@ impl CreateRequest {
                 toml,
                 container_label: None,
                 display_name: "a custom corridor".to_string(),
-                network_label: format!("chain {}", cfg.chain_id),
+                network_label: network_name(cfg.chain_id),
             });
         }
 
@@ -630,7 +630,7 @@ impl CreateRequest {
                 toml,
                 container_label: None,
                 display_name: "a custom corridor".to_string(),
-                network_label: format!("chain {}", custom.chain_id),
+                network_label: network_name(custom.chain_id),
             });
         }
 
@@ -1832,7 +1832,10 @@ refresh_threshold_bps = 0
         // A custom corridor has no catalog id, so the message calls it that.
         let v = Harness::parse(&body);
         assert!(
-            v["message"].as_str().unwrap().contains("custom corridor"),
+            v["message"]
+                .as_str()
+                .unwrap()
+                .contains("custom corridor on Celo"),
             "{body}"
         );
     }
@@ -1893,6 +1896,13 @@ ttl_secs = 60
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert!(
+            Harness::parse(&body)["message"]
+                .as_str()
+                .unwrap()
+                .contains("custom corridor on Celo"),
+            "{body}"
+        );
         let written = std::fs::read_to_string(h.root.join("bot-a/stitch.toml")).unwrap();
         assert!(
             written.contains("0x1111111111111111111111111111111111111111"),

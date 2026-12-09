@@ -41,8 +41,8 @@ use super::enroll::{
 use super::funding::{
     budgeted, decode_string_return, format_units, gas_ok, min_gas_usd, symbol_ask, units,
 };
-use super::settings::{config_path, network_name, read_toml, save_and_restart_with};
-use super::{ApiError, AppState};
+use super::settings::{config_path, read_toml, save_and_restart_with};
+use super::{network_name, ApiError, AppState};
 use crate::chain::rpc::{Rpc, RpcEndpoints};
 use crate::config::{rfq_default_flag_in_dir, Config};
 use crate::panel::docker::ContainerState;

@@ -671,7 +671,8 @@ pub async fn read_funding(
         .pools
         .iter()
         .find_map(|pool| setup::pool_identity(cfg.chain_id, pool))
-        .map(|c| c.network_label);
+        .map(|c| c.network_label)
+        .or_else(|| setup::network_label(cfg.chain_id).map(str::to_string));
     let explorer = |address: &Option<String>| {
         address
             .as_deref()
@@ -2577,6 +2578,29 @@ mod tests {
         assert!(v["explorerUrl"].is_null());
         assert_eq!(v["gate"]["passes"], false);
         assert_eq!(node.hits.load(Ordering::SeqCst), 0, "nothing to read for");
+    }
+
+    #[tokio::test]
+    async fn funding_names_polygon_for_a_config_without_corridor_metadata() {
+        let h = harness("funding-polygon");
+        let node = mock_rpc(MockChain::on(137).native(1)).await;
+        let api = mock_api(200, 200, 0.00073).await;
+        seed(&h, "bot-a", &node.url, &api.base, &feed_of(&api));
+        let path = h.root.join("bot-a").join("stitch.toml");
+        let toml = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("chain_id        = 42220", "chain_id = 137");
+        std::fs::write(&path, toml).unwrap();
+
+        let (status, body) = h.get("/api/bots/bot-a/funding").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v = Harness::parse(&body);
+        assert_eq!(v["chainId"], 137);
+        assert_eq!(v["networkLabel"], "Polygon");
+        assert!(v["explorerUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://polygonscan.com/address/"));
     }
 
     #[tokio::test]

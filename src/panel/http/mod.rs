@@ -56,6 +56,13 @@ use super::inventory::{self, Bot, Fleet};
 use super::migrate::ContainerFiles;
 use super::PanelConfig;
 
+/// A chain's display name for messages that need a label even on unknown chains.
+fn network_name(chain_id: u64) -> String {
+    crate::setup::network_label(chain_id)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("chain {chain_id}"))
+}
+
 /// Everything a handler needs. Cheap to clone: one `Arc` per field.
 #[derive(Clone)]
 pub struct AppState {

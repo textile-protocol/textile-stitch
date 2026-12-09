@@ -29,6 +29,7 @@ const CHAIN_DOT: Record<number, string> = {
   1: '#627eea',
   56: '#f0b90b',
   97: '#f0b90b',
+  137: '#8247e5',
   8453: '#0052ff',
   84532: '#0052ff',
   42220: '#fcff52',
