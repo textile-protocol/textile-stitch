@@ -734,6 +734,40 @@ impl Rpc {
         Ok(Bytes::from(hex::decode(s.strip_prefix("0x").unwrap_or(s))?))
     }
 
+    /// `eth_call` from `from` against the latest block, telling a revert apart
+    /// from a failure to ask. `Ok(Err(reason))` is the node saying the call
+    /// reverts; `Err` is anything else (transport, rate limit, a node that
+    /// doesn't know the method), which must not be read as either answer.
+    pub async fn simulate(
+        &self,
+        from: Address,
+        to: Address,
+        data: &Bytes,
+    ) -> anyhow::Result<Result<Bytes, String>> {
+        let tx = json!({
+            "from": from.to_string(),
+            "to": to.to_string(),
+            "data": hex::encode_prefixed(data),
+        });
+        let resp = self.response("eth_call", json!([tx, "latest"])).await?;
+        if let Some(err) = resp.get("error") {
+            let message = err["message"].as_str().unwrap_or_default();
+            // Code 3 is the standard "execution reverted with data"; geth and
+            // its forks say "execution reverted" with -32000 when there's none.
+            if err["code"].as_i64() == Some(3) || message.to_lowercase().contains("revert") {
+                return Ok(Err(message.to_string()));
+            }
+            anyhow::bail!("rpc eth_call error: {err}");
+        }
+        let s = resp
+            .get("result")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("rpc eth_call: no result"))?;
+        Ok(Ok(Bytes::from(hex::decode(
+            s.strip_prefix("0x").unwrap_or(s),
+        )?)))
+    }
+
     pub async fn send_raw(&self, raw: &Bytes) -> anyhow::Result<B256> {
         self.send_raw_tracked(raw)
             .await

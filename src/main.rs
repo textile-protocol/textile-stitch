@@ -323,6 +323,10 @@ fn print_help() {
          COMMANDS:\n    \
          approve           Approve the config's input tokens to Permit2, then exit.\n                      \
          Required before going live; uses a max allowance unless --exact.\n    \
+         allowance         Show the Permit2 allowances of a Fireblocks wallet. With\n                      \
+         --token <address|symbol> --cap <tokens>, send the custodian one\n                      \
+         capped approve(Permit2, cap) to approve in Fireblocks. Never\n                      \
+         unlimited. Works with --dry-run; --yes skips the confirmation.\n    \
          withdraw          Move tokens out of the bot's wallet, then exit. Takes\n                      \
          --token <address|native|shares> --amount <number|all> --to <address>.\n                      \
          `shares` is the vault's share token on a vault bot (fees).\n    \
@@ -426,7 +430,60 @@ async fn main() -> anyhow::Result<()> {
             dry_run,
             record,
         } => run_register(config, name, description, agent_id, dry_run, record).await,
+        Command::Allowance {
+            config,
+            token,
+            cap,
+            dry_run,
+            yes,
+        } => run_allowance(config, token.zip(cap), dry_run, yes).await,
     }
+}
+
+/// `stitch allowance`: read a custody wallet's Permit2 allowances, or with a
+/// token and a cap, ask the custodian to set one. See
+/// [`stitch_bot::chain::custody_allowance`] for what it will and won't send.
+async fn run_allowance(
+    config_path: String,
+    request: Option<(String, String)>,
+    dry_run: bool,
+    yes: bool,
+) -> anyhow::Result<()> {
+    use stitch_bot::chain::custody_allowance as allowance;
+
+    let cfg = Config::from_toml(
+        &std::fs::read_to_string(&config_path)
+            .with_context(|| format!("reading config {config_path}"))?,
+    )?;
+    let custody = allowance::custody_of(&cfg)?;
+    let fireblocks =
+        stitch_bot::signer::fireblocks::FireblocksSigner::from_config(&custody.fireblocks)?;
+    let rpc = stitch_bot::chain::rpc::Rpc::new(cfg.rpc_endpoints());
+    let ctx = allowance::Ctx {
+        cfg: &cfg,
+        custody: &custody,
+        journal: allowance::journal_path(std::path::Path::new(&config_path)),
+        rpc: &rpc,
+        fireblocks: &fireblocks,
+    };
+    let mut out = std::io::stdout();
+    let Some((token, cap)) = request else {
+        return allowance::report(&ctx, &mut out).await;
+    };
+    let mut confirm = |question: &str| -> anyhow::Result<bool> {
+        if yes {
+            return Ok(true);
+        }
+        print!("{question} Type yes to send: ");
+        std::io::Write::flush(&mut std::io::stdout())?;
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .context("reading the confirmation")?;
+        Ok(answer.trim() == "yes")
+    };
+    allowance::set(&ctx, &token, &cap, dry_run, &mut confirm, &mut out).await?;
+    Ok(())
 }
 
 /// `stitch approve`: ensure the config's input tokens are approved to Permit2,

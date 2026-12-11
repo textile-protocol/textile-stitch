@@ -360,19 +360,34 @@ can take, including one signed with a stolen credential that got past the
 Signing Guard. Unlimited is the right default for a hot wallet. For a custodied
 vault, approve each token for about the liquidity you quote with it.
 
-The panel can't send a capped approval. Its **Approve** button and the add-bot
-wizard always approve an unlimited amount, and `stitch approve --exact` signs
-its own transaction, so it doesn't run here without raw signing. Send
-`approve(Permit2, amount)` to the token yourself as a `CONTRACT_CALL` from the
-vault, through the Fireblocks API, SDK or CLI ([Fireblocks: Contract
-calls](https://developers.fireblocks.com/transactions/contract-calls)). Its
-`assetId` is the chain's native asset (`ETH` on Ethereum, for example), and
-that id is what picks the chain, so check it. Sent as this API user from the
-bot host, it goes through the rule above and the Signing Guard like the panel's
-approvals; any other user needs a Contract Call rule of its own. On Ethereum,
-USDT won't change one non-zero allowance to another, so set it to 0 first. In
-the add-bot wizard, press **Skip** on the approval step so it doesn't send
-unlimited ones.
+The panel can't send a capped approval: its **Approve** button and the add-bot
+wizard always approve an unlimited amount, and `stitch approve --exact` signs its
+own transaction, so it doesn't run here without raw signing. `stitch allowance`
+sends a capped one, as a `CONTRACT_CALL` from this API user, so it goes through
+the rule above and the Signing Guard:
+
+```bash
+# Every token the bot spends: allowance, balance, the bot's size, what's open.
+stitch allowance --config stitch.toml
+# Ask for exactly 10,000 USDT. Shows the plan and asks you to type yes.
+stitch allowance --config stitch.toml --token USDT --cap 10000
+```
+
+On a Docker host, run it in the bot's container so it uses the bot's key:
+`docker compose run --rm <bot> stitch allowance --config /home/stitch/run/stitch.toml …`.
+
+It only sends `approve(Permit2, cap)` to a token your pools spend. It refuses an
+unlimited amount and anything above the token's total supply, and it refuses
+while another approve to the same token is still open in Fireblocks, whoever
+sent it: `approve` replaces the allowance, so the last one to land wins. On a
+token that won't change one non-zero allowance into another, like USDT on
+Ethereum, it sends `0` first; run it again once that has mined to send the cap.
+Nothing waits for your approver, so run it again to see where a request stands.
+It finds the chain's `assetId` in your workspace, and records each request in
+`custody-allowance.json` beside the config so a lost response is never sent
+twice. Fills spend the allowance down, so check it now and then and raise it
+before it drops below what the bot quotes. In the add-bot wizard, press **Skip**
+on the approval step so it doesn't send unlimited ones.
 
 A capped allowance needs fixed `buy_total_liquidity_debt` /
 `sell_total_liquidity_collateral` first, because a side left on `"max"` only

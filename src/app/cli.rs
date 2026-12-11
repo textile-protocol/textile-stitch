@@ -41,6 +41,16 @@ pub enum Command {
         amount: String,
         to: String,
     },
+    /// Read the Permit2 allowances of a custody wallet, or with `token` and
+    /// `cap` ask the custodian to set one to exactly `cap` whole tokens.
+    /// `dry_run` plans without sending; `yes` skips the confirmation.
+    Allowance {
+        config: String,
+        token: Option<String>,
+        cap: Option<String>,
+        dry_run: bool,
+        yes: bool,
+    },
     /// Mint this bot's ERC-8004 agent identity on its chain's Identity
     /// Registry, or with `agent_id` link one the wallet already owns, and
     /// record the id under `[erc8004]`. `name` and `description` replace the
@@ -79,6 +89,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Command>
     let mut description: Option<String> = None;
     let mut agent_id: Option<u64> = None;
     let mut no_record = false;
+    let mut allowance = false;
+    let mut cap: Option<String> = None;
+    let mut yes = false;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -110,6 +123,16 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Command>
                 )
             }
             "--to" => to = Some(it.next().ok_or_else(|| anyhow!("--to needs an address"))?),
+            // Verb: `stitch allowance --config <path> [--token <address|symbol> --cap <amount>]
+            // [--dry-run] [--yes]`.
+            "allowance" => allowance = true,
+            "--cap" => {
+                cap = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow!("--cap needs an amount of tokens"))?,
+                )
+            }
+            "--yes" => yes = true,
             // Verb: `stitch register --config <path> [--name <text>] [--description <text>]
             // [--agent-id <id>] [--dry-run]`.
             "register" => register = true,
@@ -147,6 +170,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Command>
         (connect, "connect"),
         (approve, "approve"),
         (withdraw, "withdraw"),
+        (allowance, "allowance"),
         (register, "register"),
     ]
     .into_iter()
@@ -164,9 +188,27 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Command>
     if exact && !approve {
         return Err(anyhow!("--exact only applies to `approve`"));
     }
-    if (token.is_some() || amount.is_some() || to.is_some()) && !withdraw {
+    if (amount.is_some() || to.is_some()) && !withdraw {
+        return Err(anyhow!("--amount and --to only apply to `withdraw`"));
+    }
+    if token.is_some() && !(withdraw || allowance) {
         return Err(anyhow!(
-            "--token, --amount and --to only apply to `withdraw`"
+            "--token only applies to `withdraw` and `allowance`"
+        ));
+    }
+    if (cap.is_some() || yes) && !allowance {
+        return Err(anyhow!("--cap and --yes only apply to `allowance`"));
+    }
+    if allowance && token.is_some() != cap.is_some() {
+        // Half a request is a typo, and guessing the other half would send
+        // something nobody asked for.
+        return Err(anyhow!(
+            "`allowance` takes --token and --cap together to set one, or neither to read them"
+        ));
+    }
+    if allowance && cap.is_none() && (dry_run || yes) {
+        return Err(anyhow!(
+            "--dry-run and --yes only apply when `allowance` sets one (--token and --cap)"
         ));
     }
     if (name.is_some() || description.is_some() || agent_id.is_some() || no_record) && !register {
@@ -216,6 +258,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Command>
             token: token.ok_or_else(|| anyhow!("withdraw needs --token <address|native>"))?,
             amount: amount.ok_or_else(|| anyhow!("withdraw needs --amount <number|all>"))?,
             to: to.ok_or_else(|| anyhow!("withdraw needs --to <address>"))?,
+        });
+    }
+    if allowance {
+        return Ok(Command::Allowance {
+            config,
+            token,
+            cap,
+            dry_run,
+            yes,
         });
     }
     if register {
@@ -340,6 +391,80 @@ mod tests {
                     "--dry-run",
                 ],
                 "does not apply",
+            ),
+        ] {
+            let err = parse_vec(&args).expect_err(&format!("{args:?} must be rejected"));
+            assert!(err.to_string().contains(want), "{args:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn allowance_reads_without_a_cap_and_sets_with_token_and_cap_together() {
+        assert_eq!(
+            parse_vec(&["allowance", "--config", "s.toml"]).unwrap(),
+            Command::Allowance {
+                config: "s.toml".into(),
+                token: None,
+                cap: None,
+                dry_run: false,
+                yes: false,
+            }
+        );
+        assert_eq!(
+            parse_vec(&[
+                "allowance",
+                "--config",
+                "s.toml",
+                "--token",
+                "USDT",
+                "--cap",
+                "10000",
+                "--dry-run",
+            ])
+            .unwrap(),
+            Command::Allowance {
+                config: "s.toml".into(),
+                token: Some("USDT".into()),
+                cap: Some("10000".into()),
+                dry_run: true,
+                yes: false,
+            }
+        );
+        for (args, want) in [
+            // Half a request is refused rather than guessed.
+            (
+                vec!["allowance", "--config", "s.toml", "--cap", "10"],
+                "together",
+            ),
+            (
+                vec!["allowance", "--config", "s.toml", "--token", "USDT"],
+                "together",
+            ),
+            // Nothing to confirm or simulate when only reading.
+            (
+                vec!["allowance", "--config", "s.toml", "--yes"],
+                "only apply when",
+            ),
+            (
+                vec!["allowance", "--config", "s.toml", "--dry-run"],
+                "only apply when",
+            ),
+            // Its flags stay its own.
+            (
+                vec!["approve", "--config", "s.toml", "--cap", "10"],
+                "only apply to `allowance`",
+            ),
+            (
+                vec!["approve", "--config", "s.toml", "--token", "USDT"],
+                "--token only applies",
+            ),
+            (
+                vec!["allowance", "--config", "s.toml", "--to", "0x1"],
+                "only apply to `withdraw`",
+            ),
+            (
+                vec!["allowance", "approve", "--config", "s.toml"],
+                "pick one verb",
             ),
         ] {
             let err = parse_vec(&args).expect_err(&format!("{args:?} must be rejected"));

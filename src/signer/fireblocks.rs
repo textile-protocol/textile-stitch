@@ -628,6 +628,51 @@ impl FireblocksSigner {
         self.call_state(&tx, id)
     }
 
+    /// [`Self::contract_call_state`] with Fireblocks' own status word kept,
+    /// for an operator who is about to go and look for it in the console.
+    pub async fn contract_call_status(&self, id: &str) -> anyhow::Result<(String, CallState)> {
+        let tx = self
+            .send(
+                reqwest::Method::GET,
+                &format!("/v1/transactions/{}", percent_encode(id)),
+                None,
+            )
+            .await?;
+        let status = tx["status"].as_str().unwrap_or("UNKNOWN").to_string();
+        Ok((status, self.call_state(&tx, id)?))
+    }
+
+    /// Every contract call from this signer's vault that Fireblocks hasn't
+    /// finished: waiting for a policy approval, a signature, the broadcast or
+    /// confirmations. Whoever submitted it, this API user or a person in the
+    /// console.
+    ///
+    /// One query per open status, because the list endpoint filters on one
+    /// status at a time. A failed query is an error rather than a shorter
+    /// list: the caller uses an empty answer as "nothing else is in flight".
+    pub async fn open_contract_calls(&self) -> anyhow::Result<Vec<OpenCall>> {
+        let mut by_id = std::collections::BTreeMap::new();
+        for status in OPEN_STATUSES {
+            let path = format!(
+                "/v1/transactions?status={status}&sourceType=VAULT_ACCOUNT&sourceId={}&limit={OPEN_CALLS_PAGE_LIMIT}",
+                percent_encode(&self.vault_account_id)
+            );
+            let list = self
+                .send(reqwest::Method::GET, &path, None)
+                .await
+                .with_context(|| {
+                    format!(
+                        "listing {status} transactions from Fireblocks vault {}",
+                        self.vault_account_id
+                    )
+                })?;
+            for call in open_calls_in(&list, &self.vault_account_id) {
+                by_id.insert(call.id.clone(), call);
+            }
+        }
+        Ok(by_id.into_values().collect())
+    }
+
     /// Poll a submitted contract call until it mines, dies, or `timeout`
     /// passes. `InFlight` after the timeout means it is still live.
     pub async fn wait_for_contract_call(
@@ -717,6 +762,95 @@ pub enum CallState {
     Mined(String),
     /// A status that will never mine, explained for the operator.
     Dead(String),
+}
+
+/// Statuses a transaction passes through before it is final. Anything not
+/// listed here or in [`TERMINAL_FAILURES`] is `COMPLETED`.
+const OPEN_STATUSES: &[&str] = &[
+    "SUBMITTED",
+    "PENDING_AML_SCREENING",
+    "PENDING_ENRICHMENT",
+    "PENDING_AUTHORIZATION",
+    "QUEUED",
+    "PENDING_SIGNATURE",
+    "PENDING_3RD_PARTY_MANUAL_APPROVAL",
+    "PENDING_3RD_PARTY",
+    "BROADCASTING",
+    "CONFIRMING",
+    "CANCELLING",
+];
+
+/// The most the list endpoint returns per query. A vault with more open
+/// contract calls than this in one status has bigger problems than the ones
+/// this list is for.
+const OPEN_CALLS_PAGE_LIMIT: usize = 500;
+
+/// A contract call from the vault that Fireblocks hasn't finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCall {
+    pub id: String,
+    pub status: String,
+    /// The contract it calls, when Fireblocks names one.
+    pub destination: Option<Address>,
+    pub external_tx_id: Option<String>,
+    pub note: String,
+    /// The calldata, when the list includes it.
+    pub calldata: Option<Vec<u8>>,
+}
+
+/// The open contract calls from `vault` in one page of `GET /v1/transactions`.
+/// Typed-message signatures and transfers from the same vault are skipped, and
+/// so is anything already final, whatever status the query asked for.
+pub(crate) fn open_calls_in(list: &Value, vault: &str) -> Vec<OpenCall> {
+    list.as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|tx| tx["operation"].as_str() == Some("CONTRACT_CALL"))
+        .filter(|tx| tx["source"]["id"].as_str().map(str::trim) == Some(vault.trim()))
+        .filter(|tx| {
+            tx["status"]
+                .as_str()
+                .is_some_and(|s| OPEN_STATUSES.contains(&s))
+        })
+        .filter_map(|tx| {
+            Some(OpenCall {
+                id: tx["id"].as_str()?.to_string(),
+                status: tx["status"].as_str()?.to_string(),
+                destination: tx["destinationAddress"]
+                    .as_str()
+                    .and_then(|a| a.trim().parse().ok()),
+                external_tx_id: tx["externalTxId"].as_str().map(str::to_string),
+                note: tx["note"].as_str().unwrap_or_default().to_string(),
+                calldata: tx["extraParameters"]["contractCallData"]
+                    .as_str()
+                    .and_then(|d| hex::decode(d.trim().trim_start_matches("0x")).ok()),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+impl FireblocksSigner {
+    /// A client for a fake Fireblocks at `base_url`, signing its tokens with
+    /// the checked-in test key. Tests only: it skips the API host allowlist
+    /// that [`Self::from_config_with`] enforces.
+    pub(crate) fn for_fake_api(base_url: &str, vault_account_id: &str, operator: Address) -> Self {
+        let pem = include_str!("../setup/testdata/fireblocks-test-rsa.pem");
+        Self {
+            http: reqwest::Client::new(),
+            api_key: "00000000-0000-0000-0000-000000000000".into(),
+            jwt_key: std::sync::Arc::new(parse_rsa_pem(pem).expect("the test RSA key parses")),
+            base_url: normalize_base_url(base_url),
+            vault_account_id: vault_account_id.into(),
+            asset_id: DEFAULT_ASSET_ID.to_string(),
+            operator_address: operator,
+            raw_signing: false,
+            poll_interval: Duration::from_millis(10),
+            poll_timeout: Duration::from_secs(2),
+            max_concurrent_signs: 1,
+        }
+    }
 }
 
 /// A contract call Fireblocks broadcast on the operator's behalf.

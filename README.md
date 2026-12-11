@@ -233,7 +233,10 @@ manual `[signer]` fields below are for CLI and server operators editing
   [AWS KMS signer setup](docs/signer-awskms.md).
 
 The operator wallet still needs a little native gas for Permit2 approvals
-(`stitch approve`) no matter which signer you use.
+(`stitch approve`) no matter which signer you use. A Fireblocks wallet without
+raw signing sets a capped allowance with `stitch allowance --token <symbol>
+--cap <tokens>`, which sends it as a contract call for your approvers; see
+[Permit2 approvals without raw signing](docs/signer-fireblocks.md#permit2-approvals-without-raw-signing).
 
 For Swap quoting, each configured pool can have:
 

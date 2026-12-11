@@ -58,6 +58,9 @@ pub struct MockChain {
     /// bot on another chain says so with [`MockChain::on`]: the client checks
     /// every configured endpoint's chain before using it.
     pub chain_id: Option<u64>,
+    /// Calls that revert, keyed by `(address, 4-byte selector)`: the node
+    /// answers them with a JSON-RPC error the way geth does.
+    pub reverts: std::collections::HashSet<(String, String)>,
 }
 
 /// Multicall3's canonical address, lowercase — where [`MockChain::with_multicall3`]
@@ -135,6 +138,21 @@ impl MockChain {
         self
     }
 
+    /// A token's allowance, whoever owns it and whoever spends it.
+    pub fn allowance(mut self, token: &str, atomic: u128) -> Self {
+        self.allowances
+            .insert(token.to_lowercase(), U256::from(atomic));
+        self
+    }
+
+    /// Make every call to `signature` on `to` revert, as USDT's `approve`
+    /// does between two non-zero allowances.
+    pub fn reverting(mut self, to: &str, signature: &str) -> Self {
+        let selector = alloy_primitives::hex::encode(&keccak256(signature.as_bytes())[..4]);
+        self.reverts.insert((to.to_lowercase(), selector));
+        self
+    }
+
     pub fn hung_for(mut self, delay: Duration) -> Self {
         self.delay = Some(delay);
         self
@@ -195,6 +213,14 @@ fn answer(chain: &MockChain, req: &Value) -> Value {
             let tx = &req["params"][0];
             let to = tx["to"].as_str().unwrap_or("").to_lowercase();
             let data = tx["data"].as_str().unwrap_or("0x");
+            let selector = data.get(2..10).unwrap_or("").to_string();
+            if chain.reverts.contains(&(to.clone(), selector)) {
+                return json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": "execution reverted" }
+                });
+            }
             json!(hex::encode_prefixed(eth_call(chain, &to, data)))
         }
         other => {

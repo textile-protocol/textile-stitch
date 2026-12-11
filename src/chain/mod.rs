@@ -8,10 +8,12 @@
 //! trip instead of one per view, [`snapshot`] puts the bot's latest reads on
 //! disk so the panel doesn't ask the chain again, and [`approve`] is the
 //! one-time Permit2 allowance every quoted token needs before a filler can
-//! execute an order. [`erc8004`] is the optional onchain agent identity
-//! `stitch register` mints.
+//! execute an order. [`custody_allowance`] sets that allowance to an exact
+//! cap through a custodian, for a wallet whose key the bot doesn't hold.
+//! [`erc8004`] is the optional onchain agent identity `stitch register` mints.
 
 pub mod approve;
+pub mod custody_allowance;
 pub mod erc8004;
 pub mod gas_caps;
 pub mod gas_reserve;

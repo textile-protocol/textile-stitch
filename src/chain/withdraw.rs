@@ -55,7 +55,7 @@ pub struct WithdrawPlan {
 /// is not in here: it is a value transfer, not a token. The config carries no
 /// symbols (the panel looks those up in the catalog), so the plan names the
 /// token by address and the panel's screen puts the ticker on it.
-fn known_token_decimals(cfg: &Config, wanted: Address) -> Option<u8> {
+pub(crate) fn known_token_decimals(cfg: &Config, wanted: Address) -> Option<u8> {
     cfg.pools.iter().find_map(|p| {
         let collateral: Address = p.collateral.parse().ok()?;
         let debt: Address = p.debt.parse().ok()?;
