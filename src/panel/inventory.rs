@@ -23,8 +23,10 @@ use anyhow::{anyhow, Result};
 
 use crate::panel::config::{PanelConfig, PanelRuntime};
 use crate::panel::docker::{ContainerInfo, ContainerState, MountInfo};
+use crate::panel::hosted::Profile;
 use crate::panel::naming::{
-    id_from_container_name, LABEL_BOT, LABEL_COMPOSE_PROJECT, LABEL_COMPOSE_SERVICE, LABEL_ONE_SHOT,
+    id_from_container_name, LABEL_BOT, LABEL_COMPOSE_IMAGE, LABEL_COMPOSE_PROJECT,
+    LABEL_COMPOSE_SERVICE, LABEL_ONE_SHOT,
 };
 use crate::setup;
 
@@ -116,8 +118,13 @@ pub enum Warning {
     /// No config mount found, so there's nothing for the panel to edit.
     ConfigNotMounted,
     /// Compose also manages this container, and `docker compose up -d` can undo
-    /// what the panel does.
+    /// what the panel does. Full profile only: on a hosted panel the host's
+    /// compose file is the intended owner.
     ComposeManaged { project: Option<String> },
+    /// Hosted only. The bot runs a different image than Compose created it
+    /// from, which is what a Deploy digest leaves until the host's compose file
+    /// is updated and the bot recreated from it.
+    ComposeImageDrift { service: String },
     /// Two containers resolve to the same bot name, so actions would be
     /// ambiguous.
     DuplicateName { containers: Vec<String> },
@@ -162,6 +169,14 @@ impl Warning {
                      compose file from the panel to keep the two in agreement."
                 )
             }
+            Warning::ComposeImageDrift { service } => format!(
+                "This bot runs a different image than the host's compose file created it \
+                 with, because it was moved here with Deploy digest. If the compose file \
+                 still names the old image, recreating the bot from it brings that image \
+                 back. To settle it, the host's administrators set stitch_image to this \
+                 bot's digest, reinstall the host files, then run \
+                 `docker compose up -d {service}` on the host. That clears this warning."
+            ),
             Warning::DuplicateName { containers } => format!(
                 "More than one container claims this bot name ({}). Rename or remove one \
                  before using the panel's controls on it.",
@@ -180,6 +195,7 @@ impl Warning {
             Warning::ConfigInvalid { .. } => "configInvalid",
             Warning::ConfigNotMounted => "configNotMounted",
             Warning::ComposeManaged { .. } => "composeManaged",
+            Warning::ComposeImageDrift { .. } => "composeImageDrift",
             Warning::DuplicateName { .. } => "duplicateName",
         }
     }
@@ -572,10 +588,8 @@ fn bot_from_container(c: &ContainerInfo, cfg: &PanelConfig) -> Bot {
     if layout == Layout::FlatFiles {
         warnings.push(Warning::LedgerNotPersisted);
     }
-    if let Origin::Compose { project, .. } = &origin {
-        warnings.push(Warning::ComposeManaged {
-            project: project.clone(),
-        });
+    if let Origin::Compose { project, service } = &origin {
+        warnings.extend(compose_warning(c, &cfg.profile, project, service));
     }
 
     // Resolve the config to something the panel can actually open. A path outside
@@ -619,6 +633,45 @@ fn bot_from_container(c: &ContainerInfo, cfg: &PanelConfig) -> Bot {
         config_panel_path,
         config,
         warnings,
+    }
+}
+
+/// What to tell the operator about a bot `docker compose` created.
+///
+/// On the full profile, compose and the panel are two independent controllers of
+/// one container, and only the operator can reconcile them, so they always hear
+/// about it. On a hosted panel that split is the design: the host's compose file
+/// owns the containers, and the hosted policy refuses layout changes and compose
+/// export. A warning on every bot there tells the operator nothing they can act
+/// on. What they can act on is a Deploy digest the compose file hasn't caught up
+/// with, which Compose's own image label shows.
+fn compose_warning(
+    c: &ContainerInfo,
+    profile: &Profile,
+    project: &Option<String>,
+    service: &str,
+) -> Option<Warning> {
+    match profile {
+        Profile::Full => Some(Warning::ComposeManaged {
+            project: project.clone(),
+        }),
+        Profile::Hosted(_) => {
+            runs_other_image_than_compose_created(c).then(|| Warning::ComposeImageDrift {
+                service: service.to_string(),
+            })
+        }
+    }
+}
+
+/// Whether the container runs a different image than Compose created it from.
+/// False when either id is missing: no label means Compose didn't record one,
+/// and that isn't evidence of a swap.
+fn runs_other_image_than_compose_created(c: &ContainerInfo) -> bool {
+    match c.label(LABEL_COMPOSE_IMAGE) {
+        Some(created_from) if !created_from.is_empty() && !c.image_id.is_empty() => {
+            created_from != c.image_id
+        }
+        _ => false,
     }
 }
 
@@ -1362,6 +1415,110 @@ mod tests {
             .warnings
             .iter()
             .any(|w| matches!(w, Warning::ComposeManaged { .. })));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    fn hosted(mut cfg: PanelConfig) -> PanelConfig {
+        cfg.profile = Profile::Hosted(crate::panel::hosted::HostedConfig {
+            public_origin: "https://stitch-panel.example.ts.net".into(),
+            image_repository: "ghcr.io/textile-protocol/textile-stitch".into(),
+            envelope: crate::panel::hosted::Envelope::default(),
+            broker_socket: "/nonexistent".into(),
+            publish_bind: None,
+            attestation_registry: crate::panel::attestation::registry::GHCR.into(),
+        });
+        cfg
+    }
+
+    /// A bot the way the hosted host's compose file creates it: project `stitch`,
+    /// the per-bot directory layout, and Compose's record of the image it used.
+    fn hosted_compose_bot(name: &str, compose_image: Option<&str>) -> ContainerInfo {
+        let mut c = container(&format!("stitch-{name}"), ContainerState::Running);
+        c.labels.insert(LABEL_COMPOSE_SERVICE.into(), name.into());
+        c.labels
+            .insert(LABEL_COMPOSE_PROJECT.into(), "stitch".into());
+        if let Some(id) = compose_image {
+            c.labels.insert(LABEL_COMPOSE_IMAGE.into(), id.into());
+        }
+        c.mounts = dir_layout_mounts(&format!("/host/stitch/{name}"));
+        c
+    }
+
+    fn compose_kinds(bot: &Bot) -> Vec<&'static str> {
+        bot.warnings
+            .iter()
+            .map(Warning::kind)
+            .filter(|k| k.starts_with("compose"))
+            .collect()
+    }
+
+    #[test]
+    fn a_hosted_panel_does_not_warn_that_compose_manages_its_bots() {
+        // The host's compose file owning the bots is the hosted design, and the
+        // hosted policy refuses the compose export the warning would suggest.
+        let (cfg, root) = test_cfg("hosted-compose");
+        let cfg = hosted(cfg);
+        seed_bot_dir(&root, "bot-a");
+        let c = hosted_compose_bot("bot-a", Some("sha256:id-stitch-bot-a"));
+
+        let fleet = discover(&[c], &cfg);
+        let bot = fleet.get("bot-a").unwrap();
+        assert!(matches!(bot.origin, Origin::Compose { .. }));
+        assert!(compose_kinds(bot).is_empty(), "{:?}", bot.warnings);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_hosted_bot_moved_off_its_compose_image_is_flagged() {
+        // What a Deploy digest leaves: the swap clones the labels, so Compose's
+        // record still names the image the bot was created from.
+        let (cfg, root) = test_cfg("hosted-drift");
+        let cfg = hosted(cfg);
+        seed_bot_dir(&root, "bot-a");
+        let c = hosted_compose_bot("bot-a", Some("sha256:the-image-compose-used"));
+
+        let fleet = discover(&[c], &cfg);
+        let bot = fleet.get("bot-a").unwrap();
+        assert_eq!(compose_kinds(bot), ["composeImageDrift"]);
+        let drift = bot
+            .warnings
+            .iter()
+            .find(|w| w.kind() == "composeImageDrift")
+            .unwrap();
+        assert!(drift.message().contains("docker compose up -d bot-a"));
+        // A pending Terraform step, not a reason to lock the operator out.
+        assert!(!drift.blocks_editing() && !drift.blocks_actions());
+        assert!(bot.is_editable());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_hosted_bot_without_a_compose_image_record_is_not_flagged() {
+        let (cfg, root) = test_cfg("hosted-nolabel");
+        let cfg = hosted(cfg);
+        seed_bot_dir(&root, "bot-a");
+        let fleet = discover(&[hosted_compose_bot("bot-a", None)], &cfg);
+        assert!(compose_kinds(fleet.get("bot-a").unwrap()).is_empty());
+
+        let mut no_image_id = hosted_compose_bot("bot-a", Some("sha256:x"));
+        no_image_id.image_id = String::new();
+        let fleet = discover(&[no_image_id], &cfg);
+        assert!(compose_kinds(fleet.get("bot-a").unwrap()).is_empty());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_full_profile_keeps_the_compose_warning_even_without_drift() {
+        // Self-hosters run compose next to the panel by hand, so they always need
+        // to know; image drift doesn't change that.
+        let (cfg, root) = test_cfg("full-compose");
+        seed_bot_dir(&root, "bot-a");
+        let c = hosted_compose_bot("bot-a", Some("sha256:id-stitch-bot-a"));
+        let fleet = discover(&[c], &cfg);
+        assert_eq!(
+            compose_kinds(fleet.get("bot-a").unwrap()),
+            ["composeManaged"]
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 

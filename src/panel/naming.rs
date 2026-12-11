@@ -84,6 +84,12 @@ pub const LABEL_COMPOSE_SERVICE: &str = "com.docker.compose.service";
 /// bot belongs to (and to warn that compose may fight the panel over it).
 pub const LABEL_COMPOSE_PROJECT: &str = "com.docker.compose.project";
 
+/// The image id Compose created the container from. Compose compares it with
+/// the id of the image its file names to decide whether a container is out of
+/// date. A digest swap clones the container's labels, so after one this still
+/// holds the old image's id while the container runs the new one.
+pub const LABEL_COMPOSE_IMAGE: &str = "com.docker.compose.image";
+
 /// Longest bot id we accept. Container names allow far more, but the id also
 /// becomes a directory name and a compose service key, and long ids make the
 /// fleet list unreadable.
