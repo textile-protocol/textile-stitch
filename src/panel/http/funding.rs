@@ -191,6 +191,13 @@ pub struct FundingTokenBody {
     pub approval_needed: bool,
     /// Current Permit2 allowance, decimal. `null` when the read failed.
     pub permit2_allowance: Option<String>,
+    /// What the config commits for this token, decimal: the least allowance
+    /// the bot starts with. `null` when no enabled side spends the token, or
+    /// when a side quotes the whole balance (`uses_max_liquidity`).
+    pub permit2_required: Option<String>,
+    /// A side quotes the whole balance (`"max"`), which only an effectively
+    /// unlimited allowance covers.
+    pub uses_max_liquidity: bool,
     /// Whether that allowance satisfies the config — the same test the bot's
     /// live-start preflight applies. `null` when unknown.
     pub approved: Option<bool>,
@@ -815,6 +822,9 @@ fn row_of(
         funded: usd.map(|u| u >= FUND_MIN_TOKEN_USD),
         approval_needed: plan.approval_needed,
         permit2_allowance: allowance.map(|a| a.to_string()),
+        permit2_required: (plan.approval_needed && !plan.uses_max_liquidity)
+            .then(|| plan.required.to_string()),
+        uses_max_liquidity: plan.uses_max_liquidity,
         approved: if plan.approval_needed {
             allowance.map(|a| {
                 approval_action(a, plan.required, plan.uses_max_liquidity, ApprovalMode::Max)
@@ -870,6 +880,8 @@ fn share_row(
         funded: None,
         approval_needed: false,
         permit2_allowance: None,
+        permit2_required: None,
+        uses_max_liquidity: false,
         approved: None,
     }
 }
@@ -1659,6 +1671,8 @@ mod tests {
             funded: None,
             approval_needed: false,
             permit2_allowance: None,
+            permit2_required: None,
+            uses_max_liquidity: false,
             approved: None,
         }
     }
@@ -1751,6 +1765,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_capped_allowance_is_reported_against_what_the_bot_quotes() {
+        let h = harness("funding-capped");
+        let mut chain = MockChain::on(CELO_CHAIN)
+            .balance(USDT, 25_000_000)
+            .balance(CNGN, 0)
+            .native(20_000_000_000_000_000_000);
+        chain
+            .allowances
+            .insert(USDT.to_lowercase(), U256::from(400_000u64));
+        chain
+            .allowances
+            .insert(CNGN.to_lowercase(), U256::from(5_000_000u64));
+        let node = mock_rpc(chain).await;
+        let api = mock_api(200, 200, 0.00073).await;
+        seed(&h, "bot-a", &node.url, &api.base, &feed_of(&api));
+        // Fixed sizes, as a custody wallet with capped allowances runs.
+        let path = h.root.join("bot-a").join("stitch.toml");
+        let toml = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                r#"buy_total_liquidity_debt = "max""#,
+                r#"buy_total_liquidity_debt = "1000000""#,
+            )
+            .replace(
+                r#"sell_total_liquidity_collateral = "max""#,
+                r#"sell_total_liquidity_collateral = "5000000""#,
+            );
+        std::fs::write(&path, toml).unwrap();
+
+        let (status, body) = h.get("/api/bots/bot-a/funding").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v = Harness::parse(&body);
+        let usdt = token(&v, "USDT");
+        assert_eq!(usdt["permit2Allowance"], "400000");
+        assert_eq!(usdt["permit2Required"], "1000000");
+        assert_eq!(usdt["usesMaxLiquidity"], false);
+        assert_eq!(usdt["approved"], false, "below what the bot quotes");
+        let cngn = token(&v, "cNGN");
+        assert_eq!(cngn["permit2Required"], "5000000");
+        assert_eq!(cngn["approved"], true, "exactly what the bot quotes");
+    }
+
+    #[tokio::test]
     async fn funding_reports_balances_gate_and_approvals() {
         let h = harness("funding-ok");
         let node = mock_rpc(
@@ -1794,6 +1851,9 @@ mod tests {
         assert_eq!(tokens[0]["approvalNeeded"], true);
         assert_eq!(tokens[0]["permit2Allowance"], "0");
         assert_eq!(tokens[0]["approved"], false);
+        // The preset quotes the whole balance, which no fixed amount covers.
+        assert!(tokens[0]["permit2Required"].is_null(), "{body}");
+        assert_eq!(tokens[0]["usesMaxLiquidity"], true);
         assert_eq!(tokens[1]["role"], "soft");
         assert_eq!(tokens[1]["symbol"], "cNGN");
         assert_eq!(tokens[1]["priceSource"], "feed");
@@ -2955,6 +3015,8 @@ mod tests {
                 funded,
                 approval_needed: true,
                 permit2_allowance: None,
+                permit2_required: None,
+                uses_max_liquidity: false,
                 approved,
             }
         }

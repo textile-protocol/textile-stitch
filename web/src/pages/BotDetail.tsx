@@ -647,6 +647,7 @@ export default function BotDetail() {
         <FundsTab
           bot={bot}
           canWithdraw={!hosted}
+          showAllowances={hosted}
           funding={funding}
           busy={busy}
           onStop={(target) => void act('stop', target)}

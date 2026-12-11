@@ -507,6 +507,14 @@ export interface FundingToken {
   approvalNeeded: boolean
   /** Atomic string. Null when the read failed. */
   permit2Allowance: string | null
+  /**
+   * What the config commits for this token, atomic: the least allowance the
+   * bot starts with. Null when no enabled side spends it, or when a side
+   * quotes the whole balance (`usesMaxLiquidity`).
+   */
+  permit2Required: string | null
+  /** A side quotes the whole balance, which only an unlimited allowance covers. */
+  usesMaxLiquidity: boolean
   /** Null means unknown (read failed), never "no". */
   approved: boolean | null
 }

@@ -10,6 +10,7 @@ import { formatAmount, formatUsd, groupAddress, hostOf, shortAddress } from '../
 import { Button } from '../ui'
 import PrivateBalance, { Dots } from '../PrivateBalance'
 import { fund } from './wizardCopy'
+import { allowanceLine } from '../../allowanceLine'
 import type { Funding, FundingToken } from '../../types'
 
 /** Stable side first, so the order matches the pair's name (`cNGN / USDT`
@@ -110,14 +111,18 @@ export function AddressBlock({ funding, address }: { funding: Funding; address: 
 /** One corridor token the wallet holds: symbol, balance, dollars. When the
  * panel could read the balance but not price it, the server's own reason is
  * shown verbatim: it knows whether a feed is down or the pair simply has no
- * dollar price. */
+ * dollar price. With `allowance`, a read-only line under the symbol says
+ * whether the token's Permit2 allowance covers what the bot quotes. */
 export function TokenRow({
   token: t,
   privacy,
+  allowance = false,
 }: {
   token: FundingToken
   privacy?: BalancePrivacy
+  allowance?: boolean
 }) {
+  const line = allowance ? allowanceLine(t, privacy?.hidden ?? false) : null
   return (
     <li className="grid grid-cols-[1fr_auto] items-center gap-3 px-3 py-2.5">
       <div className="min-w-0">
@@ -127,6 +132,11 @@ export function TokenRow({
         )}
         {t.price === null && t.balance !== null && t.balance !== '0' && (
           <p className="text-xs text-warning">{fund.priceError(t.symbol, t.priceError)}</p>
+        )}
+        {line && (
+          <p className={`text-xs ${line.tone === 'warning' ? 'text-warning' : 'text-muted'}`}>
+            {line.text}
+          </p>
         )}
       </div>
       <Amounts privacy={privacy} read={t.balanceText !== null}>

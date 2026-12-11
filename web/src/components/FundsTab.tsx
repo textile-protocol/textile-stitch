@@ -62,6 +62,7 @@ const isDecimal = (s: string) => /^(\d+\.?\d*|\.\d+)$/.test(s.trim())
 export default function FundsTab({
   bot,
   canWithdraw = true,
+  showAllowances = false,
   funding,
   busy,
   onStop,
@@ -71,6 +72,12 @@ export default function FundsTab({
   bot: Bot
   /** False on a hosted panel: withdrawals happen from the client's custody. */
   canWithdraw?: boolean
+  /**
+   * On a hosted panel: a read-only Permit2 allowance line under each token. Its
+   * allowance is capped and spent down by fills, and nothing else on a hosted
+   * panel shows it. A vault maker's allowances are the vault's own, so never there.
+   */
+  showAllowances?: boolean
   /** The wallet as the page last read it; the page polls and owns it. */
   funding: Funding | null
   /** Which lifecycle action the page is running, if any. */
@@ -127,7 +134,12 @@ export default function FundsTab({
           {funding && (
             <ul className="divide-y divide-line-soft rounded-lg border border-line-soft">
               {orderedTokens(funding).map((t) => (
-                <TokenRow key={t.token} token={t} privacy={privacy} />
+                <TokenRow
+                  key={t.token}
+                  token={t}
+                  privacy={privacy}
+                  allowance={showAllowances && !vaulted}
+                />
               ))}
               {/* Without a vault this is the same wallet as the rows above, so
                   the gas sits with them. With one it belongs to the signer
