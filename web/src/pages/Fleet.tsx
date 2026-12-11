@@ -38,6 +38,7 @@ import {
   vaultCounts,
 } from '../fleetFilter'
 import FleetFilters from '../components/FleetFilters'
+import FleetHeader from '../components/FleetHeader'
 import FleetTabs from '../components/FleetTabs'
 import { useFleetFilter } from '../useFleetFilter'
 import UpdateAllSheet from '../components/UpdateAllSheet'
@@ -208,14 +209,7 @@ export default function Fleet() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-baseline justify-between gap-4">
-        <h1 className="text-xl font-bold">Fleet</h1>
-        {!hosted && (
-          <Link to="/add">
-            <Button variant="primary">Add corridor</Button>
-          </Link>
-        )}
-      </div>
+      <FleetHeader />
       <FleetTabs bots={filtered ? shown.length : total} />
 
       {error && <Banner tone="danger" onDismiss={() => setError(null)}>{error}</Banner>}
