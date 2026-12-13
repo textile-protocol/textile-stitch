@@ -235,6 +235,20 @@ fn ratio_bps(value: U256, total: U256) -> Option<u32> {
         .then(|| ((U512::from(value) * U512::from(10_000u32)) / U512::from(total)).to::<u32>())
 }
 
+/// A bps spread in the policy's whole bps, rounded up so it is never tighter
+/// than configured: 1.5 is 2, 2.0 is 2. Config validation keeps a configured
+/// spread finite and non-negative; anything else maps to `u32::MAX`, which
+/// prices the bid at zero and the ask out of reach, so it can never quote at
+/// the mid the way a saturating cast of NaN (0) would.
+fn whole_bps_up(bps: f64) -> u32 {
+    if bps.is_finite() && bps >= 0.0 {
+        // `as` saturates, so a spread past u32::MAX bps stays u32::MAX.
+        bps.ceil() as u32
+    } else {
+        u32::MAX
+    }
+}
+
 pub fn base_spreads(book: &CorridorBook, price: f64) -> (Option<u32>, Option<u32>) {
     use crate::pricing::quote::Spread;
     let buy_bps = |s| {
@@ -249,14 +263,16 @@ pub fn base_spreads(book: &CorridorBook, price: f64) -> (Option<u32>, Option<u32
     };
     // A floor is whole bps already: taking it as a price and back would let
     // float noise ceil it a bps wider. An ask past the mid (price 0) stays 0,
-    // as `ask_price` keeps it unusable rather than at the floor.
+    // as `ask_price` keeps it unusable rather than at the floor. A bps spread
+    // with a fraction rounds up like an absolute one, never tighter than
+    // configured; a whole one passes through unchanged.
     let buy = book.buy_spread.map(|s| match s {
-        Spread::Bps(b) => b,
+        Spread::Bps(b) => whole_bps_up(b),
         Spread::Abs(_) => buy_bps(s),
         Spread::AbsMin { abs, min_bps } => buy_bps(Spread::Abs(abs)).max(min_bps),
     });
     let sell = book.sell_spread.map(|s| match s {
-        Spread::Bps(b) => b,
+        Spread::Bps(b) => whole_bps_up(b),
         Spread::Abs(_) => sell_bps(s),
         Spread::AbsMin { abs, min_bps } => match ask_price(price, Spread::Abs(abs)) {
             a if a > 0.0 => sell_bps(Spread::Abs(abs)).max(min_bps),
@@ -269,8 +285,8 @@ pub fn base_spreads(book: &CorridorBook, price: f64) -> (Option<u32>, Option<u32
 pub fn apply(book: &CorridorBook, decision: &Decision) -> CorridorBook {
     use crate::{config::RfqCapacity, pricing::quote::Spread};
     let mut out = book.clone();
-    out.buy_spread = decision.buy_bps.map(Spread::Bps);
-    out.sell_spread = decision.sell_bps.map(Spread::Bps);
+    out.buy_spread = decision.buy_bps.map(|b| Spread::Bps(f64::from(b)));
+    out.sell_spread = decision.sell_bps.map(|b| Spread::Bps(f64::from(b)));
     if decision.buy_bps.is_none() {
         out.buy_capacity_debt = None;
     } else {

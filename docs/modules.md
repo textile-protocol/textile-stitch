@@ -70,6 +70,8 @@ cooldown_secs = 300
 order_lifetime_secs = 60
 ```
 
+Inventory balancing and dynamic spreads work in whole bps. They start from the corridor spread rounded up to a whole bp, as they do an absolute side, so `buy_offset_bps = 1.5` starts from 2. While either runs Live on a vault, quotes go out at that decision, so the bot refuses a fractional bps spread then: use a whole number, or keep both in Preview or Off. The inventory curve and profit unwind take the fraction as written.
+
 Numbers are starter configuration, not recommendations for a particular currency. Measure feed quality, market depth and trading costs before selecting live parameters.
 
 ## Inventory curve

@@ -143,6 +143,13 @@ describe('the simulated spread starts from the corridor spread', () => {
     expect(
       corridorSpreadBps({ kind: 'bps', value: 35 }, 'buy', undefined)
     ).toBe(35)
+    // The policy works in whole bps: a fraction rounds up, never down.
+    expect(
+      corridorSpreadBps({ kind: 'bps', value: 1.5 }, 'buy', undefined)
+    ).toBe(2)
+    expect(
+      corridorSpreadBps({ kind: 'bps', value: 1.01 }, 'sell', undefined)
+    ).toBe(2)
     expect(corridorSpreadBps(null, 'sell', 1)).toBeNull()
     expect(
       corridorSpreadBps({ kind: 'abs', value: 10 }, 'buy', undefined)

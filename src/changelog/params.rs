@@ -786,6 +786,23 @@ mod tests {
         assert_eq!(changes[0].unit, "bps");
     }
 
+    /// A fractional spread records as written, and a whole one as it always
+    /// did, so upgrading a bot doesn't log a change nobody made, and `40.0`
+    /// typed in a file is the same 40 bps as `40`.
+    #[test]
+    fn a_fractional_spread_records_as_written_and_a_whole_one_as_before() {
+        let before = params_of(ZARU).unwrap();
+        let same =
+            params_of(&ZARU.replace("buy_offset_bps = 40", "buy_offset_bps = 40.0")).unwrap();
+        assert!(diff(&before, &same).is_empty());
+        let after =
+            params_of(&ZARU.replace("buy_offset_bps = 40", "buy_offset_bps = 1.5")).unwrap();
+        let changes = diff(&before, &after);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].before.as_deref(), Some("40"));
+        assert_eq!(changes[0].after.as_deref(), Some("1.5"));
+    }
+
     #[test]
     fn switching_a_spread_form_records_both_sides_of_the_switch() {
         let before = params_of(ZARU).unwrap();

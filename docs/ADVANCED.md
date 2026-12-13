@@ -286,6 +286,17 @@ sell_offset_abs = 5.0
 
 If both are set for a side, basis points win.
 
+Basis points can have a fraction: `buy_offset_bps = 1.5` quotes 1.5 bps under
+the mid. A whole number reads as it always has. Each side has to be a plain
+number of bps, 0 or more (`nan`, `inf` and negative values don't load), and the
+buy side stays under 10,000, where the bid would price at zero. A fraction
+needs this release or later: an older bot refuses the file and doesn't start,
+so update the bot before you save one. The panel saves a whole number as an
+integer, so older bots keep loading a file it wrote. Off-hours and clamped-print
+widening still round a widened spread up to a whole bp, and a vault running
+inventory balancing or dynamic spreads in Live needs whole bps (see
+[modules](modules.md#strategies)).
+
 A mixed pool, buying 5 bps under the mid and selling cNGN 1 per USDT above it:
 
 ```toml

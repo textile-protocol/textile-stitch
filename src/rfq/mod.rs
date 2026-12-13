@@ -5062,8 +5062,8 @@ mod tests {
                 debt: DEBT.parse().unwrap(),
                 collateral_decimals: 6,
                 debt_decimals: 6,
-                buy_spread: Some(Spread::Bps(200)),
-                sell_spread: Some(Spread::Bps(200)),
+                buy_spread: Some(Spread::Bps(200.0)),
+                sell_spread: Some(Spread::Bps(200.0)),
                 buy_capacity_debt: Some(RfqCapacity::Exact(U256::from(1_500_000_000u64))),
                 sell_capacity_collateral: Some(RfqCapacity::Exact(U256::from(1_500_000_000u64))),
                 feed_url: "http://feed".into(),
@@ -5567,8 +5567,8 @@ mod tests {
     /// A pool quoting the feed's own sides, both switched on by zero spreads.
     fn feed_sides_engine() -> Engine {
         let mut engine = test_engine();
-        engine.books[0].buy_spread = Some(Spread::Bps(0));
-        engine.books[0].sell_spread = Some(Spread::Bps(0));
+        engine.books[0].buy_spread = Some(Spread::Bps(0.0));
+        engine.books[0].sell_spread = Some(Spread::Bps(0.0));
         engine.books[0].feed_sides = true;
         engine
     }
@@ -5606,7 +5606,7 @@ mod tests {
             panic!("a feed_sides pool with a sided print must quote");
         };
         let mut plain = test_engine();
-        plain.books[0].buy_spread = Some(Spread::Bps(100));
+        plain.books[0].buy_spread = Some(Spread::Bps(100.0));
         let MakerFrame::QuoteResponse(spread) = plain
             .respond(exact_input_request("rfq_plain"), &fresh_prices())
             .await
@@ -5711,7 +5711,7 @@ mod tests {
     /// What the pool quotes with its buy spread set to `bps`, everyone alike.
     async fn plain_bid_at(bps: u32, rfq: &str) -> QuoteResponseFrame {
         let mut plain = test_engine();
-        plain.books[0].buy_spread = Some(Spread::Bps(bps));
+        plain.books[0].buy_spread = Some(Spread::Bps(f64::from(bps)));
         let MakerFrame::QuoteResponse(r) = plain
             .respond(exact_input_request(rfq), &fresh_prices())
             .await
@@ -6873,8 +6873,8 @@ mod tests {
         use crate::modules::Mode;
         let prices = fresh_prices_with_reference();
         let mut engine = curve_engine(Mode::Live);
-        engine.books[0].buy_spread = Some(Spread::Bps(1));
-        engine.books[0].sell_spread = Some(Spread::Bps(1));
+        engine.books[0].buy_spread = Some(Spread::Bps(1.0));
+        engine.books[0].sell_spread = Some(Spread::Bps(1.0));
         engine.books[0].buy_capacity_debt = Some(RfqCapacity::Exact(U256::from(12_000_000_000u64)));
         let publish = |engine: &mut Engine| {
             let frames = engine.level_frames(&prices, unix_now_ms());
@@ -6925,8 +6925,8 @@ mod tests {
         let mut engine = curve_engine(Mode::Live);
         // A wide spread opens the gap: half way through its holdings the
         // curve answers near the mid, flat answers a full spread off it.
-        engine.books[0].buy_spread = Some(Spread::Bps(50));
-        engine.books[0].sell_spread = Some(Spread::Bps(50));
+        engine.books[0].buy_spread = Some(Spread::Bps(50.0));
+        engine.books[0].sell_spread = Some(Spread::Bps(50.0));
         let publish = |engine: &mut Engine, prices: &PriceCache| {
             let frames = engine.level_frames(prices, unix_now_ms());
             let MakerFrame::Levels(frame) = frames[0].clone() else {
@@ -6961,8 +6961,8 @@ mod tests {
         use crate::modules::Mode;
         let prices = fresh_prices_with_reference();
         let mut engine = curve_engine(Mode::Live);
-        engine.books[0].buy_spread = Some(Spread::Bps(1));
-        engine.books[0].sell_spread = Some(Spread::Bps(1));
+        engine.books[0].buy_spread = Some(Spread::Bps(1.0));
+        engine.books[0].sell_spread = Some(Spread::Bps(1.0));
         engine.books[0].buy_capacity_debt = Some(RfqCapacity::Exact(U256::from(12_000_000_000u64)));
         let frames = engine.level_frames(&prices, unix_now_ms());
         let MakerFrame::Levels(frame) = frames[0].clone() else {
@@ -7210,8 +7210,8 @@ mod tests {
             debt: DEBT.parse().unwrap(),
             collateral_decimals: 6,
             debt_decimals: 6,
-            buy_spread: Some(Spread::Bps(200)),
-            sell_spread: Some(Spread::Bps(200)),
+            buy_spread: Some(Spread::Bps(200.0)),
+            sell_spread: Some(Spread::Bps(200.0)),
             buy_capacity_debt: Some(RfqCapacity::Exact(U256::from(1_500_000_000u64))),
             sell_capacity_collateral: Some(RfqCapacity::Exact(U256::from(1_500_000_000u64))),
             feed_url: "http://feed".into(),
@@ -7370,8 +7370,8 @@ mod tests {
             debt: DEBT.parse().unwrap(),
             collateral_decimals: 6,
             debt_decimals: 6,
-            buy_spread: Some(Spread::Bps(200)),
-            sell_spread: Some(Spread::Bps(200)),
+            buy_spread: Some(Spread::Bps(200.0)),
+            sell_spread: Some(Spread::Bps(200.0)),
             buy_capacity_debt: Some(RfqCapacity::Exact(U256::from(1u64))),
             sell_capacity_collateral: Some(RfqCapacity::Exact(U256::from(1u64))),
             feed_url: "http://feed".into(),

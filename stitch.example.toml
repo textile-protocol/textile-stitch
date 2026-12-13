@@ -104,7 +104,7 @@ debt_decimals = 6
 
 # Two-sided market making. Each side is independent — set a spread + a size to
 # run it; omit a side to skip it. Express the spread however you prefer:
-#   *_offset_bps  — relative, in basis points off the mid
+#   *_offset_bps  — relative, in basis points off the mid (fractions allowed: 1.5)
 #   *_offset_abs  — absolute, in collateral per debt (cNGN per USDC here;
 #                   on a reversed pool with USDC collateral, USDC per cNGN)
 # Set one per side; if both are set, bps wins. The sides can differ.

@@ -799,9 +799,9 @@ mod tests {
         // 5 bps of price move under a 10 bps deadband: held, same spread.
         let held = requotes(
             posted,
-            Some(Spread::Bps(25)),
+            Some(Spread::Bps(25.0)),
             1.0005,
-            Spread::Bps(25),
+            Spread::Bps(25.0),
             &pool,
             101,
         );
@@ -810,14 +810,14 @@ mod tests {
         // or was withdrawn back to the pool's own: reposted now.
         assert!(requotes(
             posted,
-            Some(Spread::Bps(25)),
+            Some(Spread::Bps(25.0)),
             1.0005,
-            Spread::Bps(30),
+            Spread::Bps(30.0),
             &pool,
             101
         ));
         // Nothing posted yet always quotes.
-        assert!(requotes(None, None, 1.0, Spread::Bps(25), &pool, 101));
+        assert!(requotes(None, None, 1.0, Spread::Bps(25.0), &pool, 101));
     }
 
     fn draft(amounts: (U256, U256)) -> OrderDraft {
@@ -1118,7 +1118,7 @@ mod tests {
     #[test]
     fn off_hours_widens_both_ladder_sides_away_from_mid() {
         let mid = 0.00025;
-        let spread = Spread::Bps(30);
+        let spread = Spread::Bps(30.0);
         let bid = Side::Bid.price(mid, spread);
         let ask = Side::Ask.price(mid, spread);
         // Live: unchanged.
@@ -1146,7 +1146,7 @@ mod tests {
         // that was a bid of zero, the side posted nothing and its live-sized
         // orders stayed up. By its own price it is 60% of the live bid.
         let mid = 0.00025;
-        let bid = Side::Bid.price(mid, Spread::Bps(6_000));
+        let bid = Side::Bid.price(mid, Spread::Bps(6_000.0));
         let wide = Side::Bid.off_hours_price(bid, off_hours(4_000, 1)).unwrap();
         assert!(wide > 0.0);
         assert!((wide - bid * 0.6).abs() < 1e-15);

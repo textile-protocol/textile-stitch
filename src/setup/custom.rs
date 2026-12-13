@@ -396,8 +396,8 @@ mod tests {
         let toml = valid().render().unwrap();
         let cfg = crate::config::Config::from_toml(&toml).unwrap();
         let pool = &cfg.pools[0];
-        assert_eq!(pool.buy_offset_bps, Some(5), "{toml}");
-        assert_eq!(pool.sell_offset_bps, Some(5), "{toml}");
+        assert_eq!(pool.buy_offset_bps, Some(5.0), "{toml}");
+        assert_eq!(pool.sell_offset_bps, Some(5.0), "{toml}");
         assert_eq!(pool.ttl_secs, 60, "{toml}");
         assert_eq!(pool.refresh_threshold_bps, 0, "{toml}");
     }

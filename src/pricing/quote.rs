@@ -27,9 +27,12 @@ fn ten_pow(n: u8) -> U256 {
 /// (bid/ask) carries its own, so strategies can be asymmetric.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Spread {
-    /// Relative, in basis points off the mid. Orientation-independent: `Bps(50)`
-    /// is 0.5% either way.
-    Bps(u32),
+    /// Relative, in basis points off the mid. Orientation-independent:
+    /// `Bps(50.0)` is 0.5% either way. Fractions are allowed (`Bps(1.5)`).
+    /// Config validation only lets a finite, non-negative value in, and a bid
+    /// below 10,000 ([`crate::config::Config`]); the price functions below
+    /// still treat anything else as unusable rather than trusting that.
+    Bps(f64),
     /// Absolute, in collateral per debt: cNGN per USDT on a forward pool, the
     /// readable "local currency per dollar"; USDT per cNGN on a reversed one
     /// (USDT collateral). Applied so the bid always buys cheaper and the ask
@@ -55,7 +58,9 @@ impl Spread {
 /// Bid price (USDT per cNGN) for buying collateral *below* the mid — buy low.
 pub fn bid_price(mid: f64, spread: Spread) -> f64 {
     match spread {
-        Spread::Bps(b) => mid * (1.0 - f64::from(b.min(10_000)) / 10_000.0),
+        // `f64::min` returns the other operand for a NaN, so a NaN spread
+        // prices the bid at zero (unusable), never at the mid.
+        Spread::Bps(b) => mid * (1.0 - b.min(10_000.0) / 10_000.0),
         // delta is collateral per debt; cheaper collateral ⇒ more per debt ⇒ +delta.
         Spread::Abs(d) => {
             let coll_per_debt = 1.0 / mid + d;
@@ -68,7 +73,7 @@ pub fn bid_price(mid: f64, spread: Spread) -> f64 {
         // The lower bid is the wider one. `min` would pass a NaN through on
         // either argument; both are finite for a positive finite mid.
         Spread::AbsMin { abs, min_bps } => {
-            bid_price(mid, Spread::Abs(abs)).min(bid_price(mid, Spread::Bps(min_bps)))
+            bid_price(mid, Spread::Abs(abs)).min(bid_price(mid, Spread::Bps(f64::from(min_bps))))
         }
     }
 }
@@ -76,7 +81,7 @@ pub fn bid_price(mid: f64, spread: Spread) -> f64 {
 /// Ask price (USDT per cNGN) for selling collateral *above* the mid — sell high.
 pub fn ask_price(mid: f64, spread: Spread) -> f64 {
     match spread {
-        Spread::Bps(b) => mid * (1.0 + f64::from(b) / 10_000.0),
+        Spread::Bps(b) => mid * (1.0 + b / 10_000.0),
         Spread::Abs(d) => {
             let coll_per_debt = 1.0 / mid - d;
             if coll_per_debt > 0.0 {
@@ -89,7 +94,7 @@ pub fn ask_price(mid: f64, spread: Spread) -> f64 {
         // or past the mid's own collateral-per-debt prices to 0 (unusable),
         // which the floor must not turn into a usable price.
         Spread::AbsMin { abs, min_bps } => match ask_price(mid, Spread::Abs(abs)) {
-            a if a > 0.0 => a.max(ask_price(mid, Spread::Bps(min_bps))),
+            a if a > 0.0 => a.max(ask_price(mid, Spread::Bps(f64::from(min_bps)))),
             unusable => unusable,
         },
     }
@@ -278,8 +283,8 @@ mod tests {
 
     #[test]
     fn bps_spread_is_symmetric_off_mid() {
-        let bid = bid_price(1.0, Spread::Bps(200));
-        let ask = ask_price(1.0, Spread::Bps(200));
+        let bid = bid_price(1.0, Spread::Bps(200.0));
+        let ask = ask_price(1.0, Spread::Bps(200.0));
         assert!((bid - 0.98).abs() < 1e-12);
         assert!((ask - 1.02).abs() < 1e-12);
     }
@@ -310,8 +315,8 @@ mod tests {
             ask_price(strong, Spread::Abs(1.0))
         );
         let weak = 1.0 / 3000.0;
-        assert_eq!(bid_price(weak, floored), bid_price(weak, Spread::Bps(5)));
-        assert_eq!(ask_price(weak, floored), ask_price(weak, Spread::Bps(5)));
+        assert_eq!(bid_price(weak, floored), bid_price(weak, Spread::Bps(5.0)));
+        assert_eq!(ask_price(weak, floored), ask_price(weak, Spread::Bps(5.0)));
         assert!(bid_price(weak, floored) < bid_price(weak, Spread::Abs(1.0)));
         assert!(ask_price(weak, floored) > ask_price(weak, Spread::Abs(1.0)));
     }
@@ -333,8 +338,8 @@ mod tests {
         // Spot 3000, center 3001 (well within a 50 bps deviation): both sides
         // quote off the smoothed center untouched.
         let g = SpotDeviationGuard::new(3_000.0, 50);
-        let bid = bid_price(3_001.0, Spread::Bps(5));
-        let ask = ask_price(3_001.0, Spread::Bps(5));
+        let bid = bid_price(3_001.0, Spread::Bps(5.0));
+        let ask = ask_price(3_001.0, Spread::Bps(5.0));
         assert_eq!(g.clamp_bid(bid), bid);
         assert_eq!(g.clamp_ask(ask), ask);
     }
@@ -345,24 +350,24 @@ mod tests {
         // raw ask (3001.5) would sell ~190 bps below the market every tick.
         // The guard trails it at 50 bps below spot instead.
         let g = SpotDeviationGuard::new(3_060.0, 50);
-        let ask = ask_price(3_000.0, Spread::Bps(5));
+        let ask = ask_price(3_000.0, Spread::Bps(5.0));
         let clamped = g.clamp_ask(ask);
         assert!((clamped - 3_060.0 * 0.995).abs() < 1e-9);
         assert!(clamped > ask);
         // The bid keeps the smoothed center — deep below spot, it only fills
         // if the move fully reverts, which is the reversion win.
-        let bid = bid_price(3_000.0, Spread::Bps(5));
+        let bid = bid_price(3_000.0, Spread::Bps(5.0));
         assert_eq!(g.clamp_bid(bid), bid);
     }
 
     #[test]
     fn guard_drops_a_lagging_bid_on_a_persistent_down_move() {
         let g = SpotDeviationGuard::new(2_940.0, 50);
-        let bid = bid_price(3_000.0, Spread::Bps(5));
+        let bid = bid_price(3_000.0, Spread::Bps(5.0));
         let clamped = g.clamp_bid(bid);
         assert!((clamped - 2_940.0 * 1.005).abs() < 1e-9);
         assert!(clamped < bid);
-        let ask = ask_price(3_000.0, Spread::Bps(5));
+        let ask = ask_price(3_000.0, Spread::Bps(5.0));
         assert_eq!(g.clamp_ask(ask), ask);
     }
 
@@ -372,7 +377,7 @@ mod tests {
         // (center + 5 bps) is ~35 bps below spot — inside the 50 bps budget,
         // so it stays and sells into the spike above the reverting mean.
         let g = SpotDeviationGuard::new(3_000.0 * 1.004, 50);
-        let ask = ask_price(3_000.0, Spread::Bps(5));
+        let ask = ask_price(3_000.0, Spread::Bps(5.0));
         assert_eq!(g.clamp_ask(ask), ask);
     }
 

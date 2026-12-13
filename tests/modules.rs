@@ -48,8 +48,8 @@ fn book() -> CorridorBook {
         debt: address!("0000000000000000000000000000000000000002"),
         collateral_decimals: 6,
         debt_decimals: 6,
-        buy_spread: Some(Spread::Bps(20)),
-        sell_spread: Some(Spread::Bps(20)),
+        buy_spread: Some(Spread::Bps(20.0)),
+        sell_spread: Some(Spread::Bps(20.0)),
         buy_capacity_debt: Some(RfqCapacity::Wallet),
         sell_capacity_collateral: Some(RfqCapacity::Wallet),
         feed_url: "http://localhost/price".into(),
@@ -580,6 +580,24 @@ fn absolute_offsets_read_as_bps_rounded_up() {
     b.buy_spread = Some(Spread::Abs(10.0));
     b.sell_spread = Some(Spread::Abs(10.0));
     assert_eq!(base_spreads(&b, 0.001), (Some(100), Some(102)));
+}
+#[test]
+fn a_fractional_bps_offset_reads_as_whole_bps_rounded_up() {
+    // The policy works in whole bps. 1.5 starts from 2, never from 1; a whole
+    // spread passes through as written. The panel's corridorSpreadBps mirrors
+    // this.
+    let mut b = book();
+    b.buy_spread = Some(Spread::Bps(1.5));
+    b.sell_spread = Some(Spread::Bps(2.0));
+    assert_eq!(base_spreads(&b, 1.0), (Some(2), Some(2)));
+    b.buy_spread = Some(Spread::Bps(0.01));
+    b.sell_spread = Some(Spread::Bps(0.0));
+    assert_eq!(base_spreads(&b, 1.0), (Some(1), Some(0)));
+    // A spread that isn't a number never loads; if one got here it would
+    // price out of reach, not at the mid.
+    b.buy_spread = Some(Spread::Bps(f64::NAN));
+    b.sell_spread = Some(Spread::Bps(f64::INFINITY));
+    assert_eq!(base_spreads(&b, 1.0), (Some(u32::MAX), Some(u32::MAX)));
 }
 #[test]
 fn quotes_stack_inventory_and_dynamic_spreads_on_the_corridor_spread() {

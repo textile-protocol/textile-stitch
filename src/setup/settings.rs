@@ -1319,7 +1319,7 @@ fn require_url(value: &str, field: &str) -> Result<()> {
 }
 
 /// Turn the two optional spread fields into an editable value + its kind.
-fn spread_edit(bps: Option<u32>, abs: Option<f64>) -> SpreadEdit {
+fn spread_edit(bps: Option<f64>, abs: Option<f64>) -> SpreadEdit {
     match (bps, abs) {
         (Some(b), _) => SpreadEdit {
             kind: SpreadKind::Bps,
@@ -1330,6 +1330,44 @@ fn spread_edit(bps: Option<u32>, abs: Option<f64>) -> SpreadEdit {
             value: a.to_string(),
         },
         (None, None) => SpreadEdit::default(),
+    }
+}
+
+/// A bps spread as typed in the panel: plain decimal digits with at most one
+/// point, like `2` or `1.5`. Rust's float parser also takes `inf`, `NaN`,
+/// `1e3`, `.5`, `5.`, `+1` and `-0`; none is a spread anyone means to type, so
+/// they're refused here with the field named. Range (under 10,000 on the bid)
+/// is the config loader's, which every save runs through before writing.
+fn parse_spread_bps(raw: &str, side: &str) -> Result<f64> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let plain = match raw.split_once('.') {
+        Some((whole, frac)) => digits(whole) && digits(frac),
+        None => digits(raw),
+    };
+    anyhow::ensure!(
+        plain,
+        "{side} spread must be a number of basis points, like 2 or 1.5"
+    );
+    let bps: f64 = raw
+        .parse()
+        .with_context(|| format!("{side} spread must be a number of basis points"))?;
+    // Hundreds of digits parse to infinity rather than failing.
+    anyhow::ensure!(bps.is_finite(), "{side} spread is too large");
+    Ok(bps)
+}
+
+/// A bps spread as TOML. A whole one is written as an integer, as it always
+/// was, so a bot from before fractions were allowed still loads a file this
+/// panel saved: those bots read the field as a whole number and refuse `2.0`.
+/// A fractional one is written as a float, which only a bot that takes
+/// fractions loads; an older one refuses the file and doesn't start, rather
+/// than quote some other spread.
+fn bps_value(bps: f64) -> Value {
+    if bps.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&bps) {
+        // Whole and in range, so the cast is exact.
+        Value::from(bps as i64)
+    } else {
+        Value::from(bps)
     }
 }
 
@@ -1351,10 +1389,8 @@ fn apply_spread(pool: &mut Table, side: &str, edit: &SpreadEdit) -> Result<()> {
     }
     match edit.kind {
         SpreadKind::Bps => {
-            let n: u32 = raw
-                .parse()
-                .with_context(|| format!("{side} spread must be a whole number of basis points"))?;
-            set_value(pool, &bps_key, Value::from(i64::from(n)));
+            let bps = parse_spread_bps(raw, side)?;
+            set_value(pool, &bps_key, bps_value(bps));
             pool.remove(&abs_key);
         }
         SpreadKind::Abs => {
@@ -2089,6 +2125,55 @@ mod tests {
         assert!(out.contains("sell_offset_bps"));
         let back = read_settings(&out).unwrap();
         assert_eq!(back.buy, SpreadEdit::default());
+    }
+
+    /// The panel saves 1.5 as written, and a whole number as a TOML integer:
+    /// a bot from before fractions were allowed reads only integers there.
+    #[test]
+    fn a_bps_spread_saves_with_a_fraction_and_a_whole_one_as_an_integer() {
+        let mut view = read_settings(TEMPLATE).unwrap();
+        view.buy.value = " 1.5 ".into();
+        view.sell.value = "2.0".into();
+        let out = apply_settings(TEMPLATE, &patch_from(&view)).unwrap();
+        let doc: toml_edit::DocumentMut = out.parse().unwrap();
+        let pool = &doc["pools"][0];
+        assert_eq!(pool["buy_offset_bps"].as_float(), Some(1.5));
+        assert_eq!(pool["sell_offset_bps"].as_integer(), Some(2), "{out}");
+        let back = read_settings(&out).unwrap();
+        assert_eq!(
+            (back.buy.value.as_str(), back.sell.value.as_str()),
+            ("1.5", "2")
+        );
+        let cfg = Config::from_toml(&out).unwrap();
+        assert_eq!(
+            cfg.pools[0].buy_spread(),
+            Some(crate::pricing::quote::Spread::Bps(1.5))
+        );
+    }
+
+    /// Only plain decimals, like the panel's own input check. The rest would
+    /// parse as floats (`inf`, `1e3`) or mean something nobody typed.
+    #[test]
+    fn a_bps_spread_that_isnt_a_plain_decimal_is_refused_with_the_side_named() {
+        for value in [
+            "inf", "NaN", "1e3", ".5", "5.", "+1", "-0", "-1.5", "1,5", "1.2.3",
+        ] {
+            let mut view = read_settings(TEMPLATE).unwrap();
+            view.buy.value = value.into();
+            let err = apply_settings(TEMPLATE, &patch_from(&view))
+                .map(|_| ())
+                .expect_err(value)
+                .to_string();
+            assert!(err.contains("buy spread"), "{value}: {err}");
+        }
+        // Plain but past what the bid can quote: the config loader refuses it.
+        let mut view = read_settings(TEMPLATE).unwrap();
+        view.buy.value = "10000.5".into();
+        let err = format!(
+            "{:#}",
+            apply_settings(TEMPLATE, &patch_from(&view)).unwrap_err()
+        );
+        assert!(err.contains("buy_offset_bps"), "{err}");
     }
 
     #[test]

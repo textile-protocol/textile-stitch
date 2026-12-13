@@ -95,9 +95,37 @@ describe('switchUnit', () => {
     expect(after.rate).toBeCloseTo(before.rate, 2)
   })
 
-  it('rounds bps up so the side is never tighter', () => {
+  it('rounds bps up to a hundredth so the side is never tighter', () => {
+    // 1 cNGN above 1530 is 6.5402 bps on the ask.
     const bps = switchUnit('sell', { kind: 'abs', value: '1' }, MID, '')
-    expect(bps).toEqual({ kind: 'bps', value: '7' })
+    expect(bps).toEqual({ kind: 'bps', value: '6.55' })
+  })
+
+  it('turns 0.224 cNGN at 1,493.3 into about 1.5 bps, rounded up', () => {
+    const mid = 1 / 1493.3
+    // Ask: 0.224 / (1493.3 - 0.224) = 1.50026 bps. Bid: 0.224 / (1493.3 + 0.224) = 1.49980.
+    expect(switchUnit('sell', { kind: 'abs', value: '0.224' }, mid, '')).toEqual({
+      kind: 'bps',
+      value: '1.51',
+    })
+    expect(switchUnit('buy', { kind: 'abs', value: '0.224' }, mid, '')).toEqual({
+      kind: 'bps',
+      value: '1.5',
+    })
+  })
+
+  it('brings a bps side back within a hundredth of a bp, never tighter', () => {
+    // The absolute leg keeps four significant digits, so a round trip can
+    // land a hair wide; rounding to whole bps used to turn 2 into 3.
+    for (const value of ['2', '1.5', '25']) {
+      for (const side of ['buy', 'sell'] as const) {
+        const abs = switchUnit(side, { kind: 'bps', value }, MID, '')
+        const back = switchUnit(side, abs, MID, '')
+        expect(back.kind).toBe('bps')
+        expect(Number(back.value)).toBeGreaterThanOrEqual(Number(value))
+        expect(Number(back.value)).toBeLessThanOrEqual(Number(value) + 0.01)
+      }
+    }
   })
 
   it('converts a floored side from the floor it quotes at, not the bare offset', () => {

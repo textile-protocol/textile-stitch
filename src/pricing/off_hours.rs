@@ -326,17 +326,22 @@ pub fn widen_ask_price(ask: f64, extra_bps: u32) -> Option<f64> {
 }
 
 /// The bid spread whose price at `mid` is [`widen_bid_price`] of the old
-/// one. A bps spread stays bps, rounded up so it is never tighter than that
-/// price: `1 − b'/10⁴ ≤ (1 − b/10⁴)(1 − e/10⁴)`. When rounding up would reach
-/// 10,000 bps (a bid of zero), the exact price is kept as an absolute spread
-/// instead. `None` only when the old bid isn't a positive price.
+/// one. A bps spread stays bps, rounded up to a whole bp so it is never
+/// tighter than that price: `1 − b'/10⁴ ≤ (1 − b/10⁴)(1 − e/10⁴)`. When
+/// rounding up would reach 10,000 bps (a bid of zero), the exact price is kept
+/// as an absolute spread instead. Widening by 0 leaves a bps spread as it is,
+/// a fractional one included. `None` only when the old bid isn't a positive
+/// price.
 pub fn widen_bid_spread(spread: Spread, mid: f64, extra_bps: u32) -> Option<Spread> {
     let target = widen_bid_price(bid_price(mid, spread), extra_bps)?;
     if let Spread::Bps(b) = spread {
-        let keep = (10_000.0 - f64::from(b)) * (10_000.0 - f64::from(extra_bps)) / 10_000.0;
+        if extra_bps == 0 {
+            return Some(spread);
+        }
+        let keep = (10_000.0 - b) * (10_000.0 - f64::from(extra_bps)) / 10_000.0;
         let widened = (10_000.0 - keep).ceil();
         if widened < 10_000.0 {
-            return Some(Spread::Bps(widened as u32));
+            return Some(Spread::Bps(widened));
         }
     }
     // bid_price(mid, Abs(d)) = 1 / (1/mid + d)
@@ -344,14 +349,15 @@ pub fn widen_bid_spread(spread: Spread, mid: f64, extra_bps: u32) -> Option<Spre
 }
 
 /// The ask spread whose price at `mid` is [`widen_ask_price`] of the old
-/// one; see [`widen_bid_spread`]. A bps spread rounds up:
-/// `1 + a'/10⁴ ≥ (1 + a/10⁴)(1 + e/10⁴)`.
+/// one; see [`widen_bid_spread`]. A bps spread rounds up to a whole bp:
+/// `1 + a'/10⁴ ≥ (1 + a/10⁴)(1 + e/10⁴)`. Widening by 0 leaves it as it is.
 pub fn widen_ask_spread(spread: Spread, mid: f64, extra_bps: u32) -> Option<Spread> {
     let target = widen_ask_price(ask_price(mid, spread), extra_bps)?;
     Some(match spread {
+        Spread::Bps(_) if extra_bps == 0 => spread,
         Spread::Bps(a) => {
-            let grown = (10_000.0 + f64::from(a)) * (10_000.0 + f64::from(extra_bps)) / 10_000.0;
-            Spread::Bps((grown - 10_000.0).ceil().min(f64::from(u32::MAX)) as u32)
+            let grown = (10_000.0 + a) * (10_000.0 + f64::from(extra_bps)) / 10_000.0;
+            Spread::Bps((grown - 10_000.0).ceil().min(f64::from(u32::MAX)))
         }
         // ask_price(mid, Abs(d)) = 1 / (1/mid - d)
         // The target already sits at or past any floor, so plain Abs carries it.
@@ -512,7 +518,7 @@ mod tests {
         // COPM/USDT: about 4,000 COP per dollar, so an absolute spread of 5
         // is 5 COP per USDT.
         let mid = 0.00025;
-        for spread in [Spread::Bps(30), Spread::Abs(5.0)] {
+        for spread in [Spread::Bps(30.0), Spread::Abs(5.0)] {
             let bid = bid_price(mid, spread);
             let ask = ask_price(mid, spread);
             let wide_bid = bid_price(mid, widen_bid_spread(spread, mid, 50).unwrap());
@@ -528,17 +534,17 @@ mod tests {
         }
         // (1 − 0.003)(1 − 0.005) = 1 − 0.0079850: 79.85 bps, rounded up.
         assert_eq!(
-            widen_bid_spread(Spread::Bps(30), mid, 50),
-            Some(Spread::Bps(80))
+            widen_bid_spread(Spread::Bps(30.0), mid, 50),
+            Some(Spread::Bps(80.0))
         );
         // (1 + 0.003)(1 + 0.005) = 1 + 0.0080150.
         assert_eq!(
-            widen_ask_spread(Spread::Bps(30), mid, 50),
-            Some(Spread::Bps(81))
+            widen_ask_spread(Spread::Bps(30.0), mid, 50),
+            Some(Spread::Bps(81.0))
         );
         assert_eq!(
-            widen_bid_spread(Spread::Bps(30), mid, 0),
-            Some(Spread::Bps(30))
+            widen_bid_spread(Spread::Bps(30.0), mid, 0),
+            Some(Spread::Bps(30.0))
         );
         assert_eq!(widen_bid_price(10.0, 5_000), Some(5.0));
         assert_eq!(widen_bid_price(0.0, 50), None);
@@ -552,16 +558,16 @@ mod tests {
         // 6,000 bps of spread plus a 4,000 bps held extra: additively that
         // was a bid of zero and the side posted nothing.
         assert_eq!(
-            widen_bid_spread(Spread::Bps(6_000), mid, 4_000),
-            Some(Spread::Bps(7_600))
+            widen_bid_spread(Spread::Bps(6_000.0), mid, 4_000),
+            Some(Spread::Bps(7_600.0))
         );
         // Rounding up would reach 10,000 bps: kept exact, as absolute.
-        let edge = widen_bid_spread(Spread::Bps(9_999), mid, MAX_EXTRA_BPS).unwrap();
+        let edge = widen_bid_spread(Spread::Bps(9_999.0), mid, MAX_EXTRA_BPS).unwrap();
         assert!(matches!(edge, Spread::Abs(_)), "{edge:?}");
         let edge_bid = bid_price(mid, edge);
         assert!(edge_bid > 0.0);
         assert!((edge_bid - mid * 1e-4 * 0.5).abs() < 1e-15);
-        for spread in [Spread::Bps(9_999), Spread::Abs(1e9)] {
+        for spread in [Spread::Bps(9_999.0), Spread::Abs(1e9)] {
             for extra in [0, 1, 4_000, MAX_EXTRA_BPS] {
                 let wide = widen_bid_spread(spread, mid, extra).unwrap();
                 assert!(bid_price(mid, wide) > 0.0, "{spread:?} + {extra}");
@@ -681,5 +687,27 @@ mod tests {
             })),
             policy(off(Session::Held, 100, 5))
         );
+    }
+
+    #[test]
+    fn a_fractional_bps_spread_widens_to_whole_bps_and_not_at_all_by_zero() {
+        let mid = 1.0 / 1493.3;
+        // By 0 it stays as written, fraction and all.
+        assert_eq!(
+            widen_bid_spread(Spread::Bps(1.5), mid, 0),
+            Some(Spread::Bps(1.5))
+        );
+        assert_eq!(
+            widen_ask_spread(Spread::Bps(1.5), mid, 0),
+            Some(Spread::Bps(1.5))
+        );
+        // By 5 it rounds up to a whole bp, never tighter than the exact price.
+        let bid = widen_bid_spread(Spread::Bps(1.5), mid, 5).unwrap();
+        let ask = widen_ask_spread(Spread::Bps(1.5), mid, 5).unwrap();
+        assert_eq!((bid, ask), (Spread::Bps(7.0), Spread::Bps(7.0)));
+        let exact_bid = widen_bid_price(bid_price(mid, Spread::Bps(1.5)), 5).unwrap();
+        let exact_ask = widen_ask_price(ask_price(mid, Spread::Bps(1.5)), 5).unwrap();
+        assert!(bid_price(mid, bid) <= exact_bid);
+        assert!(ask_price(mid, ask) >= exact_ask);
     }
 }

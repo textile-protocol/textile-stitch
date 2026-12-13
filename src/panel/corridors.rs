@@ -314,7 +314,7 @@ refresh_threshold_bps = 0
             .expect("the corridor is still offered");
         assert_eq!(cngn.id, "cngn-usdt-celo", "it keeps the preset's id");
         let cfg = crate::config::Config::from_toml(&cngn.toml_template).unwrap();
-        assert_eq!(cfg.pools[0].buy_offset_bps, Some(1), "the tuned spread");
+        assert_eq!(cfg.pools[0].buy_offset_bps, Some(1.0), "the tuned spread");
     }
 
     #[test]

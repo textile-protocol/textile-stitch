@@ -365,8 +365,12 @@ pub fn issuer_spread_book(
         quote.spread.verified(),
     )?;
     Some(CorridorBook {
-        buy_spread: book.buy_spread.map(|_| Spread::Bps(spread.buy_bps)),
-        sell_spread: book.sell_spread.map(|_| Spread::Bps(spread.sell_bps)),
+        buy_spread: book
+            .buy_spread
+            .map(|_| Spread::Bps(f64::from(spread.buy_bps))),
+        sell_spread: book
+            .sell_spread
+            .map(|_| Spread::Bps(f64::from(spread.sell_bps))),
         ..book.clone()
     })
 }
@@ -1544,8 +1548,8 @@ mod tests {
             debt: DEBT.parse().unwrap(),
             collateral_decimals: 6,
             debt_decimals: 6,
-            buy_spread: Some(Spread::Bps(200)),
-            sell_spread: Some(Spread::Bps(200)),
+            buy_spread: Some(Spread::Bps(200.0)),
+            sell_spread: Some(Spread::Bps(200.0)),
             buy_capacity_debt: Some(RfqCapacity::Exact(U256::from(5_000_000_000u64))),
             sell_capacity_collateral: Some(RfqCapacity::Exact(U256::from(5_000_000_000u64))),
             feed_url: "http://feed".into(),
@@ -1706,7 +1710,7 @@ mod tests {
         let got = issuer_spread_book(&takes, &issuer_quote(20, 35)).unwrap();
         assert_eq!(
             (got.buy_spread, got.sell_spread),
-            (Some(Spread::Bps(20)), Some(Spread::Bps(35)))
+            (Some(Spread::Bps(20.0)), Some(Spread::Bps(35.0)))
         );
         // Outside the bounds, or a corridor that takes none: unchanged.
         assert!(issuer_spread_book(&takes, &issuer_quote(5, 35)).is_none());
@@ -1725,14 +1729,14 @@ mod tests {
         let got = issuer_spread_book(&one_sided, &issuer_quote(20, 35)).unwrap();
         assert_eq!(
             (got.buy_spread, got.sell_spread),
-            (Some(Spread::Bps(20)), None)
+            (Some(Spread::Bps(20.0)), None)
         );
     }
 
     fn sided_book() -> CorridorBook {
         CorridorBook {
-            buy_spread: Some(Spread::Bps(0)),
-            sell_spread: Some(Spread::Bps(0)),
+            buy_spread: Some(Spread::Bps(0.0)),
+            sell_spread: Some(Spread::Bps(0.0)),
             feed_sides: true,
             ..book()
         }
@@ -1900,8 +1904,8 @@ mod tests {
         // (1 - 0.02)(1 - 0.012) = 1 - 0.03176 and (1 + 0.02)(1 + 0.012) = 1 + 0.03224.
         let held = session_quote(Session::Held, OFF_HOURS_NOW - 7_200);
         let out = off_hours_book(&off_hours_pool_book(), &held, OFF_HOURS_NOW).unwrap();
-        assert_eq!(out.buy_spread, Some(Spread::Bps(318)));
-        assert_eq!(out.sell_spread, Some(Spread::Bps(323)));
+        assert_eq!(out.buy_spread, Some(Spread::Bps(318.0)));
+        assert_eq!(out.sell_spread, Some(Spread::Bps(323.0)));
         assert_eq!(
             out.buy_capacity_debt,
             Some(RfqCapacity::Exact(U256::from(1_000_000_000u64)))
@@ -1914,7 +1918,7 @@ mod tests {
         // Offshore: the flat 50, (1 - 0.02)(1 - 0.005) = 1 - 0.0249.
         let offshore = session_quote(Session::Offshore, OFF_HOURS_NOW - 60);
         let out = off_hours_book(&off_hours_pool_book(), &offshore, OFF_HOURS_NOW).unwrap();
-        assert_eq!(out.buy_spread, Some(Spread::Bps(249)));
+        assert_eq!(out.buy_spread, Some(Spread::Bps(249.0)));
         // A wallet-sized side is capped too.
         let wallet = CorridorBook {
             buy_capacity_debt: Some(RfqCapacity::Wallet),
@@ -2090,8 +2094,8 @@ mod tests {
     #[test]
     fn profit_unwind_lifts_only_a_book_with_every_side_in_bps() {
         let mut b = book();
-        b.buy_spread = Some(Spread::Bps(1));
-        b.sell_spread = Some(Spread::Bps(1));
+        b.buy_spread = Some(Spread::Bps(1.0));
+        b.sell_spread = Some(Spread::Bps(1.0));
         assert!(bps_spreads_only(&b));
         // One side quoting is enough, as long as it's bps.
         b.sell_spread = None;
@@ -2493,8 +2497,8 @@ mod tests {
     /// request = 2 bps all-in), capacity wide open so only the wallet binds.
     fn curve_book(mode: Mode, start: f64, end: f64) -> CorridorBook {
         let mut b = book();
-        b.buy_spread = Some(Spread::Bps(1));
-        b.sell_spread = Some(Spread::Bps(1));
+        b.buy_spread = Some(Spread::Bps(1.0));
+        b.sell_spread = Some(Spread::Bps(1.0));
         b.buy_capacity_debt = Some(RfqCapacity::Exact(U256::from(u64::MAX)));
         b.sell_capacity_collateral = Some(RfqCapacity::Exact(U256::from(u64::MAX)));
         b.curve = (mode != Mode::Off).then_some(BookCurve {

@@ -76,8 +76,8 @@ fn rejected_with(reply: &MakerFrame) -> Option<RejectReason> {
 /// The test engine's 200/200 bps book with other spreads, on a live print.
 fn engine_at(buy_bps: u32, sell_bps: u32) -> Engine {
     let mut engine = test_engine();
-    engine.books[0].buy_spread = Some(Spread::Bps(buy_bps));
-    engine.books[0].sell_spread = Some(Spread::Bps(sell_bps));
+    engine.books[0].buy_spread = Some(Spread::Bps(f64::from(buy_bps)));
+    engine.books[0].sell_spread = Some(Spread::Bps(f64::from(sell_bps)));
     engine
 }
 

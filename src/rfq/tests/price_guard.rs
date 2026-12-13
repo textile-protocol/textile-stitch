@@ -387,7 +387,7 @@ async fn real_quotes_never_trip_even_a_one_bps_band() {
     // size costs well under a basis point, so on its own pricing paths the
     // band is a backstop that never fires.
     let wad = price_wad(1.0).unwrap();
-    for spread in [Spread::Bps(0), Spread::Bps(200)] {
+    for spread in [Spread::Bps(0.0), Spread::Bps(200.0)] {
         for bid in [true, false] {
             for exact_input in [true, false] {
                 let mut engine = test_engine();
@@ -447,7 +447,7 @@ fn ask_request(rfq_id: &str) -> QuoteRequestFrame {
 #[tokio::test]
 async fn a_built_order_outside_the_band_is_rejected_unsigned_and_reserves_nothing() {
     let mut engine = test_engine();
-    engine.books[0].sell_spread = Some(Spread::Bps(0));
+    engine.books[0].sell_spread = Some(Spread::Bps(0.0));
     engine.price_guard.max_loss_bps = 0;
     let reply = engine.respond(ask_request("tight"), &third_prices()).await;
     assert!(
@@ -476,7 +476,7 @@ fn a_level_outside_the_band_is_not_published() {
         levels.asks.len()
     };
     let mut engine = test_engine();
-    engine.books[0].sell_spread = Some(Spread::Bps(0));
+    engine.books[0].sell_spread = Some(Spread::Bps(0.0));
     engine.price_guard.max_loss_bps = 0;
     assert_eq!(asks(&mut engine), 0);
     engine.price_guard.max_loss_bps = 1;

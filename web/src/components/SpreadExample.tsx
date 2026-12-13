@@ -40,18 +40,18 @@ export const BPS_LIMIT = 10_000
 type Side = 'buy' | 'sell'
 
 /**
- * A spread input as a whole number of bps, or null when it isn't one (empty,
- * a decimal, negative, not a number, above what a u32 holds). Mirrors the
- * backend, which parses the field as an unsigned integer and rejects
- * "0.25", "5.", "1e3" and friends outright. Shared with the wizard's Next
- * gate so the example and the gate can never disagree about what counts as
- * a spread.
+ * A spread input as a number of bps, or null when it isn't one (empty,
+ * negative, not a number, above the widest the backend takes). Whole or with
+ * a fraction ("1.5"). Mirrors the backend, which takes plain decimal digits
+ * with at most one point and rejects "5.", ".5", "1e3", "inf" and friends
+ * outright. Shared with the wizard's Next gate so the example and the gate
+ * can never disagree about what counts as a spread.
  */
 export function parseBps(v: string): number | null {
   const t = v.trim()
-  if (!/^\d+$/.test(t)) return null
+  if (!/^\d+(\.\d+)?$/.test(t)) return null
   const n = Number(t)
-  return n <= MAX_BPS ? n : null
+  return Number.isFinite(n) && n <= MAX_BPS ? n : null
 }
 
 /**
@@ -71,7 +71,7 @@ export function pairSymbols(
   return { base, quote }
 }
 
-// Whole bps on a 1,000 notional are exact at two decimals (1 bps = 0.10).
+// Bps on a 1,000 notional show at two decimals (1 bps = 0.10, 1.5 = 0.15).
 const money = new Intl.NumberFormat(undefined, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -100,8 +100,8 @@ function rateFormatter(rate: number): Intl.NumberFormat {
 }
 
 /**
- * A side's bps for display: a whole number the backend would accept. The buy
- * side stops where the backend does; the sell side has no ceiling.
+ * A side's bps for display: a number the backend would accept. The buy side
+ * stops where the backend does; the sell side has no ceiling.
  */
 function shownBps(v: string, side: Side): number | null {
   const n = parseBps(v)
@@ -119,7 +119,7 @@ function shownBps(v: string, side: Side): number | null {
 function placeholder(v: string, side: Side): string {
   const t = v.trim()
   if (t.startsWith('-')) return '0 or more'
-  if (parseBps(t) === null) return 'enter a whole number'
+  if (parseBps(t) === null) return 'enter a number, like 2 or 1.5'
   return side === 'buy'
     ? `must be under ${whole.format(BPS_LIMIT)} bps`
     : 'too wide to show'

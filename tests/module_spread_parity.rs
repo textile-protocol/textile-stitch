@@ -115,7 +115,7 @@ fn share(rng: &mut Rng, c: &ModulesConfig) -> u32 {
 fn spread(rng: &mut Rng, price: f64, max_bps: u32, max_abs_share: f64) -> Option<Spread> {
     match rng.range(1, 100) {
         1..=15 => None,
-        16..=75 => Some(Spread::Bps(rng.bps(150, max_bps))),
+        16..=75 => Some(Spread::Bps(f64::from(rng.bps(150, max_bps)))),
         _ => {
             let abs = rng.unit() * max_abs_share / price;
             Some(if rng.chance(50) {
@@ -133,7 +133,12 @@ fn spread(rng: &mut Rng, price: f64, max_bps: u32, max_abs_share: f64) -> Option
 fn spread_json(s: Option<Spread>) -> serde_json::Value {
     match s {
         None => serde_json::Value::Null,
-        Some(Spread::Bps(b)) => serde_json::json!({"kind": "bps", "value": b}),
+        // The cases draw whole bps, written as integers like the panel's
+        // CorridorSpread sends them, so the fixture stays as it was.
+        Some(Spread::Bps(b)) => {
+            assert_eq!(b.fract(), 0.0, "parity cases draw whole bps");
+            serde_json::json!({"kind": "bps", "value": b as u32})
+        }
         Some(Spread::Abs(d)) => serde_json::json!({"kind": "abs", "value": d}),
         Some(Spread::AbsMin { abs, min_bps }) => {
             serde_json::json!({"kind": "abs", "value": abs, "min_bps": min_bps})
@@ -191,7 +196,10 @@ fn context(share: u32, base: (Option<u32>, Option<u32>)) -> Context {
 
 fn bps(s: Option<Spread>) -> Option<u32> {
     s.map(|s| match s {
-        Spread::Bps(b) => b,
+        Spread::Bps(b) => {
+            assert_eq!(b.fract(), 0.0, "modules always hand RFQ whole bps");
+            b as u32
+        }
         Spread::Abs(_) | Spread::AbsMin { .. } => {
             unreachable!("modules always hand RFQ whole bps")
         }

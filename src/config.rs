@@ -1148,9 +1148,11 @@ pub struct PoolConfig {
     // ----- Buy side (bid below mid — "buy low"). Configure a spread (one of
     // bps / abs) and a size to enable it; omit to run sell-only. The operator
     // funds `debt` (USDT) + a Permit2 approval on it. -----
-    /// Bid spread as basis points below the mid.
+    /// Bid spread as basis points below the mid. Fractions are allowed
+    /// (`1.5`); a whole number reads as it always has. Finite, non-negative and
+    /// below 10,000, or the config doesn't load.
     #[serde(default)]
-    pub buy_offset_bps: Option<u32>,
+    pub buy_offset_bps: Option<f64>,
     /// Bid spread as an absolute amount in collateral per debt below the mid:
     /// cNGN per USDT on a forward pool, USDT per cNGN on a reversed one.
     #[serde(default)]
@@ -1173,9 +1175,10 @@ pub struct PoolConfig {
 
     // ----- Sell side (ask above mid — "sell high"). The operator funds
     // `collateral` (cNGN) + a Permit2 approval on it. -----
-    /// Ask spread as basis points above the mid.
+    /// Ask spread as basis points above the mid. Fractions are allowed, as
+    /// on the bid. Finite, non-negative and at most [`MAX_SELL_OFFSET_BPS`].
     #[serde(default)]
-    pub sell_offset_bps: Option<u32>,
+    pub sell_offset_bps: Option<f64>,
     /// Ask spread as an absolute amount in collateral per debt above the mid:
     /// cNGN per USDT on a forward pool, USDT per cNGN on a reversed one.
     #[serde(default)]
@@ -1318,9 +1321,9 @@ pub struct PoolConfig {
 /// The pool-level half of [`Config::validate_feed_sides`].
 fn feed_sides_pool_conflicts(pool: &PoolConfig, idx: usize) -> anyhow::Result<()> {
     let nonzero_spread = [
-        ("buy_offset_bps", pool.buy_offset_bps.map(f64::from)),
+        ("buy_offset_bps", pool.buy_offset_bps),
         ("buy_offset_abs", pool.buy_offset_abs),
-        ("sell_offset_bps", pool.sell_offset_bps.map(f64::from)),
+        ("sell_offset_bps", pool.sell_offset_bps),
         ("sell_offset_abs", pool.sell_offset_abs),
     ]
     .into_iter()
@@ -1379,7 +1382,7 @@ impl SpreadFloorOwner {
     }
 }
 
-fn spread_from(bps: Option<u32>, abs: Option<f64>, min_bps: Option<u32>) -> Option<Spread> {
+fn spread_from(bps: Option<f64>, abs: Option<f64>, min_bps: Option<u32>) -> Option<Spread> {
     match (bps, abs) {
         (Some(b), _) => Some(Spread::Bps(b)),
         (None, Some(d)) => Some(Spread::absolute(d, min_bps)),
@@ -1403,6 +1406,42 @@ pub(crate) fn feed_inverts(url: &str) -> bool {
 /// flat ask, so the order's debt leg could exceed `max_notional_debt`. Both
 /// run only on feeds that serve a reference book (cNGN today), never on a
 /// session-bound one, so the combination is refused rather than supported.
+/// The widest ask spread a pool may set, in bps: the most the field held
+/// while it was a whole number (`u32::MAX`). Far past any real spread; the
+/// bound keeps the ask, and any off-hours widening on top of it, finite.
+pub const MAX_SELL_OFFSET_BPS: f64 = u32::MAX as f64;
+
+/// `buy_offset_bps` and `sell_offset_bps` take fractions, so TOML's float
+/// spellings reach them too: `nan`, `inf` and `-0.0` parse. A NaN or infinite
+/// spread prices to nothing, and turned into whole bps (the vault quote
+/// policy's unit) a NaN would read as 0, the mid. A negative one crosses the
+/// mid. So each side must be a finite number of bps, 0 or more: under 10,000
+/// on the bid, where the bid would price at zero and never quote, and at most
+/// [`MAX_SELL_OFFSET_BPS`] on the ask. A whole-number value loads exactly as
+/// it did before fractions were allowed.
+fn validate_offset_bps(pool: &PoolConfig, idx: usize) -> anyhow::Result<()> {
+    if let Some(bps) = pool.buy_offset_bps {
+        anyhow::ensure!(
+            bps.is_finite() && !bps.is_sign_negative() && bps < 10_000.0,
+            "pools[{idx}].buy_offset_bps {bps} must be a number of bps from 0 to below 10000; \
+             at 10000 the bid prices at zero and no quote is usable"
+        );
+    }
+    if let Some(bps) = pool.sell_offset_bps {
+        anyhow::ensure!(
+            bps.is_finite() && !bps.is_sign_negative() && bps <= MAX_SELL_OFFSET_BPS,
+            "pools[{idx}].sell_offset_bps {bps} must be a number of bps from 0 to \
+             {MAX_SELL_OFFSET_BPS}"
+        );
+    }
+    Ok(())
+}
+
+/// Whether a spread is a bps spread with a fractional part, e.g. 1.5 bps.
+fn is_fractional_bps(spread: Option<Spread>) -> bool {
+    matches!(spread, Some(Spread::Bps(b)) if b.fract() != 0.0)
+}
+
 fn refuse_off_hours_with(pool: &PoolConfig, module: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         pool.off_hours.is_none(),
@@ -1499,8 +1538,8 @@ impl PoolConfig {
         );
         match applied(&scope, self.issuer_spread_bounds(), even_only, spread) {
             Some(spread) => std::borrow::Cow::Owned(Self {
-                buy_offset_bps: self.buy_spread().map(|_| spread.buy_bps),
-                sell_offset_bps: self.sell_spread().map(|_| spread.sell_bps),
+                buy_offset_bps: self.buy_spread().map(|_| f64::from(spread.buy_bps)),
+                sell_offset_bps: self.sell_spread().map(|_| f64::from(spread.sell_bps)),
                 ..self.clone()
             }),
             None => std::borrow::Cow::Borrowed(self),
@@ -1921,6 +1960,40 @@ impl Config {
                  (each corridor is a [[pools]] entry in stitch.toml)",
                 crate::chain::erc8004::pair_labels(self).join(", ")
             )),
+        }
+    }
+
+    /// Inventory balancing and dynamic spreads decide a vault's spreads in
+    /// whole bps ([`crate::modules::Decision`]), the way they always have, and
+    /// while either runs Live that decision is what quotes go out at. A
+    /// fractional spread would then quote rounded up to the next whole bp
+    /// ([`crate::modules::base_spreads`]), not as written, so the combination
+    /// is refused and the operator picks: whole bps, or both in Preview or
+    /// Off. In Preview the recorded decision starts from the rounded-up spread
+    /// and quotes go out as written. On a wallet bot neither runs
+    /// ([`crate::modules::config::ModulesConfig::runnable`]).
+    fn validate_whole_bps_policy(&self) -> anyhow::Result<()> {
+        use crate::modules::Module;
+        let m = &self.modules;
+        if self.vault.is_none() || !(m.is_live(Module::Inventory) || m.is_live(Module::Spreads)) {
+            return Ok(());
+        }
+        let Some(pool) = self.pools.first() else {
+            return Ok(());
+        };
+        let fractional = [
+            ("buy_offset_bps", pool.buy_spread()),
+            ("sell_offset_bps", pool.sell_spread()),
+        ]
+        .into_iter()
+        .find_map(|(field, spread)| is_fractional_bps(spread).then_some(field));
+        match fractional {
+            Some(field) => anyhow::bail!(
+                "pools[0].{field} has a fraction of a bp, but inventory balancing and dynamic \
+                 spreads price a vault's quotes in whole bps while Live. Use a whole number, or \
+                 put both in Preview or Off"
+            ),
+            None => Ok(()),
         }
     }
 
@@ -2355,16 +2428,7 @@ impl Config {
                     "pools[{idx}].window_secs must be positive; the closer divides by it"
                 );
             }
-            // At 10_000 bps the bid collapses to zero, which `is_price_usable`
-            // drops — the side is configured but can never produce a quote.
-            // Mirrors the exclusive bound on `twap_max_deviation_bps`.
-            if let Some(bps) = pool.buy_offset_bps {
-                anyhow::ensure!(
-                    bps < 10_000,
-                    "pools[{idx}].buy_offset_bps {bps} must be below 10000; at 10000 the bid \
-                     prices at zero and no quote is usable"
-                );
-            }
+            validate_offset_bps(pool, idx)?;
             if let Some(window) = pool.twap_window_secs {
                 anyhow::ensure!(
                     window > 0,
@@ -2421,6 +2485,7 @@ impl Config {
             }
             self.validate_curve()?;
             self.validate_profit_unwind()?;
+            self.validate_whole_bps_policy()?;
             // The schedule sends its own transactions in Live mode; Preview
             // only reads, so any signer can preview it.
             if let Some(why) = self
@@ -3293,6 +3358,123 @@ mod tests {
         );
     }
 
+    /// `rfq_only_with_signer`'s pool with one spread line swapped.
+    fn with_spread(field: &str, value: &str) -> String {
+        rfq_only_with_signer("").replace(&format!("{field} = 150"), &format!("{field} = {value}"))
+    }
+
+    #[test]
+    fn a_bps_spread_takes_a_fraction() {
+        let toml = with_spread("buy_offset_bps", "1.5")
+            .replace("sell_offset_bps = 150", "sell_offset_bps = 2.25");
+        let cfg = Config::from_toml(&toml).unwrap();
+        let pool = &cfg.pools[0];
+        assert_eq!(pool.buy_spread(), Some(Spread::Bps(1.5)));
+        assert_eq!(pool.sell_spread(), Some(Spread::Bps(2.25)));
+        // 1.5 bps under a 1,493.3 cNGN per USDT mid.
+        let mid = 1.0 / 1493.3;
+        let bid = crate::pricing::quote::bid_price(mid, Spread::Bps(1.5));
+        let ask = crate::pricing::quote::ask_price(mid, Spread::Bps(1.5));
+        assert!(((1.0 - bid / mid) * 10_000.0 - 1.5).abs() < 1e-9);
+        assert!(((ask / mid - 1.0) * 10_000.0 - 1.5).abs() < 1e-9);
+        // A whole number loads exactly as it did when the field was an integer.
+        let whole = Config::from_toml(&rfq_only_with_signer("")).unwrap();
+        assert_eq!(whole.pools[0].buy_offset_bps, Some(150.0));
+        assert_eq!(whole.pools[0].buy_spread(), Some(Spread::Bps(150.0)));
+    }
+
+    /// TOML reads `nan`, `inf` and `-0.0` as floats, so a fractional field has
+    /// to turn them away itself, along with anything past the old bounds.
+    #[test]
+    fn a_bps_spread_that_isnt_a_usable_number_of_bps_is_refused() {
+        for (field, value) in [
+            ("buy_offset_bps", "nan"),
+            ("buy_offset_bps", "inf"),
+            ("buy_offset_bps", "-inf"),
+            ("buy_offset_bps", "-1"),
+            ("buy_offset_bps", "-0.5"),
+            ("buy_offset_bps", "-0.0"),
+            ("buy_offset_bps", "10000"),
+            ("buy_offset_bps", "1e4"),
+            ("sell_offset_bps", "nan"),
+            ("sell_offset_bps", "+inf"),
+            ("sell_offset_bps", "-1.5"),
+            ("sell_offset_bps", "-0.0"),
+            ("sell_offset_bps", "4294967296"),
+            ("sell_offset_bps", "1e300"),
+        ] {
+            let err = Config::from_toml(&with_spread(field, value))
+                .map(|_| ())
+                .expect_err(&format!("{field} = {value} loaded"))
+                .to_string();
+            assert!(err.contains(field), "{field} = {value}: {err}");
+        }
+        // The edges that still quote load.
+        for (field, value) in [
+            ("buy_offset_bps", "0"),
+            ("buy_offset_bps", "0.0"),
+            ("buy_offset_bps", "9999.99"),
+            ("sell_offset_bps", "0.01"),
+            ("sell_offset_bps", "4294967295"),
+        ] {
+            Config::from_toml(&with_spread(field, value))
+                .unwrap_or_else(|e| panic!("{field} = {value}: {e:#}"));
+        }
+    }
+
+    #[test]
+    fn the_curve_takes_a_fractional_spread_when_both_sides_match() {
+        let even = curve_bot("", false, "[modules.profit_unwind]\nenabled = true\n")
+            .replace("buy_offset_bps = 150", "buy_offset_bps = 1.5")
+            .replace("sell_offset_bps = 150", "sell_offset_bps = 1.5");
+        let cfg = Config::from_toml(&even).unwrap();
+        assert_eq!(cfg.pools[0].buy_spread(), Some(Spread::Bps(1.5)));
+        let uneven = even.replace("sell_offset_bps = 1.5", "sell_offset_bps = 2");
+        assert!(Config::from_toml(&uneven)
+            .unwrap_err()
+            .to_string()
+            .contains("must be equal"));
+    }
+
+    /// Inventory balancing and dynamic spreads price a vault's quotes in
+    /// whole bps while Live, so a fractional spread is refused there rather
+    /// than quoted rounded up.
+    #[test]
+    fn a_live_vault_quote_policy_refuses_a_fractional_spread() {
+        let policy_bot = |module: &str, live: bool, vault: bool, buy: &str| {
+            let mode = if live { "mode = \"live\"\n" } else { "" };
+            curve_bot(
+                "",
+                vault,
+                &format!("[modules.{module}]\nenabled = true\n{mode}"),
+            )
+            .replace(
+                "[modules.curve]\nenabled = true",
+                "[modules.curve]\nenabled = false",
+            )
+            .replace("buy_offset_bps = 150", &format!("buy_offset_bps = {buy}"))
+        };
+        for module in ["inventory", "spreads"] {
+            let err = Config::from_toml(&policy_bot(module, true, true, "1.5"))
+                .map(|_| ())
+                .expect_err(module)
+                .to_string();
+            assert!(
+                err.contains("buy_offset_bps") && err.contains("whole bps"),
+                "{module}: {err}"
+            );
+            // In Preview it records a decision and quotes go out as written.
+            Config::from_toml(&policy_bot(module, false, true, "1.5"))
+                .unwrap_or_else(|e| panic!("{module} preview: {e:#}"));
+            // On a wallet bot it never runs.
+            Config::from_toml(&policy_bot(module, true, false, "1.5"))
+                .unwrap_or_else(|e| panic!("{module} wallet: {e:#}"));
+            // Whole bps, as before.
+            Config::from_toml(&policy_bot(module, true, true, "2"))
+                .unwrap_or_else(|e| panic!("{module} whole: {e:#}"));
+        }
+    }
+
     #[test]
     fn profit_unwind_runs_with_or_without_the_curve_and_checks_its_knobs() {
         // On with the curve: loads with the panel's defaults.
@@ -3471,7 +3653,7 @@ mod tests {
         ))
         .expect("config parses");
         let pool = &cfg.pools[0];
-        assert_eq!(pool.buy_spread(), Some(Spread::Bps(5)));
+        assert_eq!(pool.buy_spread(), Some(Spread::Bps(5.0)));
         assert_eq!(
             pool.sell_spread(),
             Some(Spread::AbsMin {
@@ -3632,7 +3814,7 @@ mod tests {
         "#;
         let cfg = Config::from_toml(toml).expect("config parses");
         let pool = &cfg.pools[0];
-        assert_eq!(pool.buy_spread(), Some(Spread::Bps(150)));
+        assert_eq!(pool.buy_spread(), Some(Spread::Bps(150.0)));
         assert_eq!(pool.sell_spread(), Some(Spread::Abs(2.0)));
         assert!(pool.buy_enabled() && pool.sell_enabled());
         assert!(pool.buy_ladder_enabled() && pool.sell_ladder_enabled());
@@ -3762,7 +3944,7 @@ mod tests {
         assert!(!Config::from_toml(LEAN_POOL_BASE).unwrap().pools[0].feed_sides);
         let cfg = Config::from_toml(&feed_sides_pool()).expect("zero spreads, nothing else");
         assert!(cfg.pools[0].feed_sides);
-        assert_eq!(cfg.pools[0].buy_spread(), Some(Spread::Bps(0)));
+        assert_eq!(cfg.pools[0].buy_spread(), Some(Spread::Bps(0.0)));
     }
 
     #[test]
@@ -5495,19 +5677,19 @@ mod tests {
             })
         };
         let taken = pool.with_issuer_spread(spread(20, 30), false);
-        assert_eq!(taken.buy_spread(), Some(Spread::Bps(20)));
-        assert_eq!(taken.sell_spread(), Some(Spread::Bps(30)));
+        assert_eq!(taken.buy_spread(), Some(Spread::Bps(20.0)));
+        assert_eq!(taken.sell_spread(), Some(Spread::Bps(30.0)));
         // Outside the bounds, or none at all: the pool as configured.
         for passed in [spread(5, 30), spread(20, 61), None] {
             let kept = pool.with_issuer_spread(passed, false);
             assert!(matches!(kept, std::borrow::Cow::Borrowed(_)));
-            assert_eq!(kept.buy_spread(), Some(Spread::Bps(150)));
+            assert_eq!(kept.buy_spread(), Some(Spread::Bps(150.0)));
         }
         // While the curve runs, only an even spread, as on the RFQ book.
         let uneven = pool.with_issuer_spread(spread(20, 30), true);
         assert!(matches!(uneven, std::borrow::Cow::Borrowed(_)));
         let even = pool.with_issuer_spread(spread(25, 25), true);
-        assert_eq!(even.buy_spread(), Some(Spread::Bps(25)));
+        assert_eq!(even.buy_spread(), Some(Spread::Bps(25.0)));
     }
 
     #[test]
@@ -5521,7 +5703,7 @@ mod tests {
             revision: 4,
         });
         let taken = cfg.pools[0].with_issuer_spread(spread, cfg.issuer_spread_even_only());
-        assert_eq!(taken.buy_spread(), Some(Spread::Bps(20)));
+        assert_eq!(taken.buy_spread(), Some(Spread::Bps(20.0)));
         assert_eq!(taken.sell_spread(), None);
     }
 

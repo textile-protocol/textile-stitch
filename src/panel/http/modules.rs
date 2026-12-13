@@ -47,6 +47,17 @@ pub struct CorridorSpread {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_bps: Option<u32>,
 }
+/// A bps spread as JSON: a whole one as an integer, the shape this view has
+/// always sent, and a fractional one (1.5) as a float. A non-finite value
+/// never loads, so 0 is moot.
+fn bps_number(bps: f64) -> serde_json::Number {
+    if bps.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&bps) {
+        // Whole and in range, so the cast is exact.
+        (bps as u32).into()
+    } else {
+        serde_json::Number::from_f64(bps).unwrap_or_else(|| 0.into())
+    }
+}
 impl From<Spread> for CorridorSpread {
     fn from(s: Spread) -> Self {
         // A non-finite offset never loads (config validation), so 0 is moot.
@@ -54,7 +65,7 @@ impl From<Spread> for CorridorSpread {
         match s {
             Spread::Bps(b) => Self {
                 kind: "bps",
-                value: b.into(),
+                value: bps_number(b),
                 min_bps: None,
             },
             Spread::Abs(d) => Self {

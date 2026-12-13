@@ -116,10 +116,17 @@ export function sideQuote(
  * The same spread in the other unit, priced at `mid`, so a unit switch doesn't
  * move the quote. An absolute side converts from what it quotes now, floor
  * included: 1 cNGN floored at 5 bps becomes 5 bps at 3000, not the 3.3 the
- * bare offset is worth. Bps round up to a whole number so the side is never
- * tighter than it was. With no usable mid the value is cleared: a number kept
+ * bare offset is worth. Bps round up to the next hundredth of a bp, so the
+ * side is never tighter than it was: a 0.224 cNGN ask at 1,493.3 (1.50026
+ * bps) becomes 1.51. With no usable mid the value is cleared: a number kept
  * across units would mean something else (1 cNGN is about 6.5 bps at 1530).
  */
+/** `bps` rounded up to a hundredth of a bp. The float noise of a price round
+ * trip (2 bps can come back as 2.0000000001) isn't a step up. */
+function bpsUpToHundredth(bps: number): number {
+  return Math.ceil(bps * 100 - 1e-6) / 100
+}
+
 export function switchUnit(
   side: Side,
   spread: Spread,
@@ -132,7 +139,7 @@ export function switchUnit(
     return { kind, value: '' }
   if (spread.kind === 'abs') {
     const quote = sideQuote(side, spread, mid, minSpreadBps)
-    return { kind, value: quote ? String(Math.ceil(quote.bps - 1e-9)) : '' }
+    return { kind, value: quote ? String(bpsUpToHundredth(quote.bps)) : '' }
   }
   const price = bpsPrice(side, mid, value)
   if (!(price > 0)) return { kind, value: '' }

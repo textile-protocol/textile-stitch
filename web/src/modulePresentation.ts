@@ -319,7 +319,9 @@ export function corridorSpreadBps(
   price: number | undefined
 ): number | null | undefined {
   if (spread === null) return null
-  if (spread.kind === 'bps') return spread.value
+  // Whole bps like the policy: a fraction rounds up (1.5 is 2), as
+  // `base_spreads` does in the bot.
+  if (spread.kind === 'bps') return Math.ceil(Math.max(0, spread.value))
   if (price === undefined || !Number.isFinite(price) || price <= 0)
     return undefined
   // The offset moves collateral per debt away from the mid on each side.
