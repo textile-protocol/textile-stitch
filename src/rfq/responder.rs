@@ -1307,6 +1307,8 @@ pub fn levels_for(
         bids,
         asks,
         mid_rate_ray,
+        configured_bid_bps: None,
+        configured_ask_bps: None,
     }
 }
 

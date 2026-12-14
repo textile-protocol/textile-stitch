@@ -216,6 +216,11 @@ pub struct LevelsFrame {
     /// Informational only: routing never reads it. Omitted when not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mid_rate_ray: Option<String>,
+    /// Fixed offsets from Stitch settings, before pricing adjustments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_bid_bps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_ask_bps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,6 +235,9 @@ pub struct Level {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuoteResponseFrame {
+    /// Fixed configured offset for this order's side, for reporting only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_spread_bps: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recall: Option<RecallAuthorization>,
     pub rfq_id: String,
@@ -455,6 +463,7 @@ mod tests {
     #[test]
     fn quote_response_serializes_with_wire_field_names() {
         let frame = MakerFrame::QuoteResponse(QuoteResponseFrame {
+            configured_spread_bps: Some(1.25),
             recall: None,
             rfq_id: "rfq_123".into(),
             sell_amount: "1000000000".into(),
@@ -467,6 +476,7 @@ mod tests {
         });
         let v: serde_json::Value = serde_json::to_value(&frame).unwrap();
         assert_eq!(v["type"], "quoteResponse");
+        assert_eq!(v["configuredSpreadBps"], 1.25);
         assert_eq!(v["sellAmount"], "1000000000");
         assert_eq!(v["buyAmount"], "722000000");
         assert_eq!(v["feeAmount"], "99990");

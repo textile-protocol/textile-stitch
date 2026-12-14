@@ -2025,11 +2025,14 @@ impl Engine {
                             format_iso_ms(now_ms), &crate::perps::recall::inventory(book.collateral, cap.atoms), &[]).asks;
                     }
                 }
-                Some(MakerFrame::Levels(guard::levels_in_band(
-                    levels,
-                    quote.price,
-                    self.price_guard.max_loss_bps,
-                )))
+                let mut levels = guard::levels_in_band(levels, quote.price, self.price_guard.max_loss_bps);
+                if !levels.bids.is_empty() {
+                    levels.configured_bid_bps = configured_bps(book.buy_spread);
+                }
+                if !levels.asks.is_empty() {
+                    levels.configured_ask_bps = configured_bps(book.sell_spread);
+                }
+                Some(MakerFrame::Levels(levels))
             })
             .collect()
     }
@@ -2821,7 +2824,18 @@ impl Engine {
         if let (Some(_), Some(modules)) = (&manual_sale, &self.modules) {
             modules.status("Manual sale quoted; awaiting buyer settlement");
         }
+        let configured_spread_bps = if matches!(desk, desk::Gate::Customer) && manual_sale.is_none()
+        {
+            configured_bps(if plan.bid {
+                book.buy_spread
+            } else {
+                book.sell_spread
+            })
+        } else {
+            None
+        };
         MakerFrame::QuoteResponse(QuoteResponseFrame {
+            configured_spread_bps,
             recall: recall_authorization,
             rfq_id: req.rfq_id,
             sell_amount: plan.sell_amount.to_string(),
@@ -2832,6 +2846,13 @@ impl Engine {
             signature: alloy_primitives::hex::encode_prefixed(signature),
             signer: self.signer.address().to_string(),
         })
+    }
+}
+
+fn configured_bps(spread: Option<crate::pricing::quote::Spread>) -> Option<f64> {
+    match spread {
+        Some(crate::pricing::quote::Spread::Bps(bps)) => Some(bps),
+        _ => None,
     }
 }
 

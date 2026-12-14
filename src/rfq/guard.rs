@@ -953,6 +953,8 @@ mod tests {
         // ask down to 0.425.
         let frame = LevelsFrame {
             recall_asks: Vec::new(),
+            configured_bid_bps: None,
+            configured_ask_bps: None,
             corridor_id: "c".into(),
             as_of: "t".into(),
             bids: vec![

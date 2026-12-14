@@ -71,6 +71,8 @@ async fn an_off_hours_pool_quotes_a_held_print_wider_and_smaller() {
     let held = levels(&mut engine, &prices(Session::Held)).unwrap();
     assert!(top_rate(&held.bids) < top_rate(&live.bids));
     assert!(top_rate(&held.asks) > top_rate(&live.asks));
+    assert_eq!(held.configured_bid_bps, Some(200.0));
+    assert_eq!(held.configured_ask_bps, Some(200.0));
 
     // The taker sells 1,000 collateral: off-hours the maker pays less debt.
     let live_quote = response(
@@ -85,6 +87,8 @@ async fn an_off_hours_pool_quotes_a_held_print_wider_and_smaller() {
     );
     let paid = |r: &QuoteResponseFrame| r.buy_amount.parse::<U256>().unwrap();
     assert!(paid(&held_quote) < paid(&live_quote));
+    assert_eq!(live_quote.configured_spread_bps, Some(200.0));
+    assert_eq!(held_quote.configured_spread_bps, Some(200.0));
 
     // With a 500 debt cap the same request is answered for at most 500.
     let mut capped = test_engine();
