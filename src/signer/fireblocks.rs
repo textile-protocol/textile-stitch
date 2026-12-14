@@ -320,11 +320,18 @@ impl FireblocksSigner {
     }
 
     /// Create a signing transaction and poll it until a signature appears.
-    async fn sign_via(&self, body: Value, what: Operation) -> anyhow::Result<(RawSig, Duration)> {
+    ///
+    /// Logs at debug, with the Fireblocks transaction id, so a slow signature
+    /// lines up with the custodian's own logs: once when the request is
+    /// created, then once per status or subStatus change a poll sees (not once
+    /// per poll). Only the id, operation, status and timings go out; never the
+    /// token, the API key or the payload.
+    async fn sign_via(&self, body: Value, what: Operation) -> anyhow::Result<Signed> {
         let started = Instant::now();
         let created = self
             .send(reqwest::Method::POST, "/v1/transactions", Some(&body))
             .await?;
+        let post_elapsed = started.elapsed();
         let id = created["id"]
             .as_str()
             .ok_or_else(|| {
@@ -333,10 +340,24 @@ impl FireblocksSigner {
                 )
             })?
             .to_string();
+        let mut seen = TxStatus::of(&created);
+        tracing::debug!(
+            fireblocks_tx_id = %id,
+            operation = %what,
+            status = %seen.status,
+            sub_status = %seen.sub_status,
+            ?post_elapsed,
+            "Fireblocks signing request created"
+        );
+        let signed = |sig| Signed {
+            sig,
+            id: id.clone(),
+            elapsed: started.elapsed(),
+        };
 
         // A status the create call already reports as dead never becomes alive.
-        if let Some(sig) = self.check_terminal(&created, what)? {
-            return Ok((sig, started.elapsed()));
+        if let Some(sig) = self.check_terminal(&created, what, &id)? {
+            return Ok(signed(sig));
         }
 
         let deadline = started + self.poll_timeout;
@@ -370,8 +391,19 @@ impl FireblocksSigner {
                     None,
                 )
                 .await?;
-            if let Some(sig) = self.check_terminal(&tx, what)? {
-                return Ok((sig, started.elapsed()));
+            let now = TxStatus::of(&tx);
+            if now != seen {
+                tracing::debug!(
+                    fireblocks_tx_id = %id,
+                    status = %now.status,
+                    sub_status = %now.sub_status,
+                    elapsed = ?started.elapsed(),
+                    "Fireblocks signing request status changed"
+                );
+                seen = now;
+            }
+            if let Some(sig) = self.check_terminal(&tx, what, &id)? {
+                return Ok(signed(sig));
             }
         }
     }
@@ -385,7 +417,12 @@ impl FireblocksSigner {
     /// not have. Safety does not rest on the status either way: the caller
     /// verifies the signature recovers to the configured operator address over
     /// the digest we computed.
-    fn check_terminal(&self, tx: &Value, what: Operation) -> anyhow::Result<Option<RawSig>> {
+    fn check_terminal(
+        &self,
+        tx: &Value,
+        what: Operation,
+        id: &str,
+    ) -> anyhow::Result<Option<RawSig>> {
         if let Some(sig) = tx["signedMessages"]
             .as_array()
             .and_then(|m| m.first())
@@ -397,7 +434,7 @@ impl FireblocksSigner {
         let status = tx["status"].as_str().unwrap_or_default();
         if TERMINAL_FAILURES.contains(&status) {
             let sub = tx["subStatus"].as_str().unwrap_or_default();
-            anyhow::bail!("{}", self.explain_failure(status, sub, what));
+            anyhow::bail!("{}", self.explain_failure(status, sub, what, Some(id)));
         }
         Ok(None)
     }
@@ -406,13 +443,27 @@ impl FireblocksSigner {
     ///
     /// A policy rejection is the failure every new Fireblocks bot hits, and the
     /// bare status does not hint at the fix, so name it.
-    fn explain_failure(&self, status: &str, sub_status: &str, what: Operation) -> String {
+    ///
+    /// `id` is the Fireblocks transaction id, named in the message when given
+    /// so the operator can find the request in the console.
+    fn explain_failure(
+        &self,
+        status: &str,
+        sub_status: &str,
+        what: Operation,
+        id: Option<&str>,
+    ) -> String {
         let detail = if sub_status.is_empty() {
             String::new()
         } else {
             format!(" ({sub_status})")
         };
-        let base = format!("Fireblocks refused the {what} request: {status}{detail}");
+        // After the status, so "refused the typed-message request: BLOCKED"
+        // still matches the docs and the panel guide.
+        let tx = id
+            .map(|id| format!(" (transaction {id})"))
+            .unwrap_or_default();
+        let base = format!("Fireblocks refused the {what} request: {status}{detail}{tx}");
         if !matches!(status, "BLOCKED" | "REJECTED") {
             return base;
         }
@@ -738,6 +789,7 @@ impl FireblocksSigner {
                 status,
                 sub,
                 Operation::ContractCall,
+                None,
             )));
         }
         if status != "COMPLETED" {
@@ -853,6 +905,33 @@ impl FireblocksSigner {
     }
 }
 
+/// A signature from [`FireblocksSigner::sign_via`], with what the caller logs.
+struct Signed {
+    sig: RawSig,
+    /// The Fireblocks transaction id, to find the request in the console.
+    id: String,
+    /// Create to signature, including every poll.
+    elapsed: Duration,
+}
+
+/// A transaction's `status` and `subStatus`, empty when Fireblocks omits one.
+/// Compared between polls so a change is logged once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TxStatus {
+    status: String,
+    sub_status: String,
+}
+
+impl TxStatus {
+    fn of(tx: &Value) -> Self {
+        let field = |name: &str| tx[name].as_str().unwrap_or_default().to_string();
+        Self {
+            status: field("status"),
+            sub_status: field("subStatus"),
+        }
+    }
+}
+
 /// A contract call Fireblocks broadcast on the operator's behalf.
 #[derive(Debug, Clone)]
 pub struct SentTransaction {
@@ -900,8 +979,8 @@ impl Signer for FireblocksSigner {
             "TYPED_MESSAGE",
             json!([{ "content": payload.typed_data(), "type": "EIP712" }]),
         );
-        let (sig, elapsed) = self.sign_via(body, Operation::TypedMessage).await?;
-        tracing::debug!(?elapsed, "Fireblocks typed-message signature");
+        let Signed { sig, id, elapsed } = self.sign_via(body, Operation::TypedMessage).await?;
+        tracing::debug!(fireblocks_tx_id = %id, ?elapsed, "Fireblocks typed-message signature");
         finalize_signature(
             payload.digest(),
             &sig.r,
@@ -929,8 +1008,8 @@ impl Signer for FireblocksSigner {
             "RAW",
             json!([{ "content": hex::encode(digest.as_slice()) }]),
         );
-        let (sig, elapsed) = self.sign_via(body, Operation::Raw).await?;
-        tracing::debug!(?elapsed, "Fireblocks raw signature");
+        let Signed { sig, id, elapsed } = self.sign_via(body, Operation::Raw).await?;
+        tracing::debug!(fireblocks_tx_id = %id, ?elapsed, "Fireblocks raw signature");
         finalize_signature(digest, &sig.r, &sig.s, sig.v, self.operator_address)
     }
 
@@ -1702,7 +1781,7 @@ mod tests {
     #[test]
     fn a_blocked_contract_call_names_the_rule_that_is_missing() {
         let signer = test_signer();
-        let msg = signer.explain_failure("BLOCKED", "", Operation::ContractCall);
+        let msg = signer.explain_failure("BLOCKED", "", Operation::ContractCall, None);
         assert!(msg.contains("Contract Call rule"), "{msg}");
         assert!(
             msg.contains("NOT raw signing"),
@@ -1711,12 +1790,16 @@ mod tests {
         assert!(!msg.contains("Typed Message"), "wrong rule: {msg}");
 
         // The signing path keeps its own advice.
-        let signing = signer.explain_failure("BLOCKED", "", Operation::TypedMessage);
+        let signing = signer.explain_failure("BLOCKED", "", Operation::TypedMessage, None);
         assert!(signing.contains("Typed Message policy rule"), "{signing}");
 
         // A non-policy failure gets no rule advice at all.
-        let failed =
-            signer.explain_failure("FAILED", "INSUFFICIENT_FUNDS", Operation::ContractCall);
+        let failed = signer.explain_failure(
+            "FAILED",
+            "INSUFFICIENT_FUNDS",
+            Operation::ContractCall,
+            None,
+        );
         assert!(!failed.contains("Contract Call rule"), "{failed}");
         assert!(failed.contains("INSUFFICIENT_FUNDS"), "{failed}");
     }
@@ -1747,6 +1830,209 @@ mod tests {
         assert_eq!(parse_vault(&json!({ "id": 7 })).unwrap().name, "");
         // No usable id means no entry, rather than a blank row in the dropdown.
         assert!(parse_vault(&json!({ "name": "Ops" })).is_none());
+    }
+
+    #[test]
+    fn a_missing_status_reads_as_empty_not_an_error() {
+        let full = TxStatus::of(&json!({ "status": "PENDING_SIGNATURE", "subStatus": "X" }));
+        assert_eq!(full.status, "PENDING_SIGNATURE");
+        assert_eq!(full.sub_status, "X");
+        let bare = TxStatus::of(&json!({ "id": "fb-1" }));
+        assert_eq!((bare.status.as_str(), bare.sub_status.as_str()), ("", ""));
+    }
+
+    /// A fake Fireblocks that creates `fb-1` with `created` and answers each
+    /// poll with the next of `polls`, repeating the last one.
+    async fn scripted_fireblocks(created: Value, polls: Vec<Value>) -> String {
+        use axum::routing::{get, post};
+        use std::sync::{Arc, Mutex};
+
+        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(polls)));
+        let app = axum::Router::new()
+            .route(
+                "/v1/transactions",
+                post(move || async move { axum::Json(created) }),
+            )
+            .route(
+                "/v1/transactions/{id}",
+                get(move || async move {
+                    let mut q = queue.lock().unwrap();
+                    let next = if q.len() > 1 {
+                        q.pop_front().unwrap()
+                    } else {
+                        q.front().cloned().unwrap()
+                    };
+                    axum::Json(next)
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.ok();
+        });
+        format!("http://{addr}")
+    }
+
+    /// Debug logs from this thread, as plain text. `#[tokio::test]` runs the
+    /// test and the fake server on one thread, so the guard sees `sign_via`.
+    fn capture_logs() -> (
+        tracing::subscriber::DefaultGuard,
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    ) {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let writer = Buf(buf.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        (tracing::subscriber::set_default(subscriber), buf)
+    }
+
+    fn logged(buf: &std::sync::Mutex<Vec<u8>>) -> String {
+        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
+    }
+
+    fn signed_tx(status: &str) -> Value {
+        json!({
+            "id": "fb-1",
+            "status": status,
+            "signedMessages": [{ "signature": {
+                "r": "36c0b1b40bcd032c871ca176243f5ff7e603a9ce91ff8dae62d79ab8dee6817a",
+                "s": "1f2e3d4c5b6a798807060504030201000f0e0d0c0b0a09080706050403020100",
+                "v": 1,
+            }}],
+        })
+    }
+
+    /// The trail an operator needs to line a slow signature up with the
+    /// custodian's logs: the id at create, then each status change once, with
+    /// timings. Repeated identical polls stay quiet.
+    #[tokio::test]
+    async fn a_signing_request_logs_its_id_and_each_status_change_once() {
+        let url = scripted_fireblocks(
+            json!({ "id": "fb-1", "status": "SUBMITTED" }),
+            vec![
+                json!({ "id": "fb-1", "status": "SUBMITTED" }),
+                json!({ "id": "fb-1", "status": "PENDING_SIGNATURE" }),
+                json!({ "id": "fb-1", "status": "PENDING_SIGNATURE" }),
+                json!({ "id": "fb-1", "status": "PENDING_SIGNATURE", "subStatus": "" }),
+                signed_tx("COMPLETED"),
+            ],
+        )
+        .await;
+        let signer = FireblocksSigner::for_fake_api(&url, "7", Address::ZERO);
+        let (_guard, buf) = capture_logs();
+
+        let signed = signer
+            .sign_via(json!({}), Operation::TypedMessage)
+            .await
+            .expect("signs");
+        assert_eq!(signed.id, "fb-1");
+
+        let logs = logged(&buf);
+        let created: Vec<_> = logs
+            .lines()
+            .filter(|l| l.contains("Fireblocks signing request created"))
+            .collect();
+        assert_eq!(created.len(), 1, "{logs}");
+        for field in [
+            "fireblocks_tx_id=fb-1",
+            "operation=typed-message",
+            "status=SUBMITTED",
+            "post_elapsed=",
+        ] {
+            assert!(created[0].contains(field), "{field} missing: {logs}");
+        }
+
+        let changes: Vec<_> = logs
+            .lines()
+            .filter(|l| l.contains("Fireblocks signing request status changed"))
+            .collect();
+        assert_eq!(
+            changes.len(),
+            2,
+            "one line per change, not per poll: {logs}"
+        );
+        assert!(changes[0].contains("status=PENDING_SIGNATURE"), "{logs}");
+        assert!(changes[1].contains("status=COMPLETED"), "{logs}");
+        for line in &changes {
+            assert!(line.contains("fireblocks_tx_id=fb-1"), "{logs}");
+            assert!(line.contains("elapsed="), "{logs}");
+        }
+
+        // Nothing secret rides along.
+        assert!(!logs.contains(&signer.api_key), "{logs}");
+        assert!(!logs.contains("Bearer"), "{logs}");
+    }
+
+    /// A subStatus change with the same status is still a change.
+    #[tokio::test]
+    async fn a_sub_status_change_alone_is_reported() {
+        let url = scripted_fireblocks(
+            json!({ "id": "fb-1", "status": "PENDING_SIGNATURE" }),
+            vec![
+                json!({ "id": "fb-1", "status": "PENDING_SIGNATURE", "subStatus": "WAITING" }),
+                signed_tx("PENDING_SIGNATURE"),
+            ],
+        )
+        .await;
+        let signer = FireblocksSigner::for_fake_api(&url, "7", Address::ZERO);
+        let (_guard, buf) = capture_logs();
+
+        signer
+            .sign_via(json!({}), Operation::Raw)
+            .await
+            .expect("signs");
+
+        let logs = logged(&buf);
+        let changes: Vec<_> = logs
+            .lines()
+            .filter(|l| l.contains("status changed"))
+            .collect();
+        assert_eq!(changes.len(), 2, "{logs}");
+        assert!(changes[0].contains("sub_status=WAITING"), "{logs}");
+        assert!(changes[1].contains("sub_status= "), "{logs}");
+    }
+
+    /// A refusal names the transaction, so the operator can open it in the
+    /// console without a separate lookup.
+    #[tokio::test]
+    async fn a_refused_signature_names_its_transaction() {
+        let url = scripted_fireblocks(
+            json!({ "id": "fb-1", "status": "SUBMITTED" }),
+            vec![json!({ "id": "fb-1", "status": "BLOCKED", "subStatus": "BLOCKED_BY_POLICY" })],
+        )
+        .await;
+        let signer = FireblocksSigner::for_fake_api(&url, "7", Address::ZERO);
+
+        let err = signer
+            .sign_via(json!({}), Operation::TypedMessage)
+            .await
+            .err()
+            .expect("a blocked request fails");
+        let msg = err.to_string();
+        assert!(
+            msg.starts_with(
+                "Fireblocks refused the typed-message request: BLOCKED (BLOCKED_BY_POLICY) \
+                 (transaction fb-1)."
+            ),
+            "the documented prefix still matches, then the id: {msg}"
+        );
+        assert!(msg.contains("Typed Message policy rule"), "{msg}");
     }
 
     #[test]

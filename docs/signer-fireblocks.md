@@ -462,6 +462,11 @@ Fireblocks](https://docs.textilecredit.com/guides/fireblocks-custody).
 - **Signing works but takes seconds**: the policy rule is routing to a human
   approver instead of the co-signer, or the Signing Guard is slow to answer.
   Make the rule auto-approve, and check the guard's response time.
+- **Finding out where a slow signature spent its time**: run with
+  `RUST_LOG=info,stitch_bot::signer=debug`. Each request then logs its
+  Fireblocks transaction id when it's created and each status change
+  (`SUBMITTED`, `PENDING_SIGNATURE`, `COMPLETED`...) with the time since, so
+  you can match it against the console or the custodian's own logs.
 - **`vault account N has no EVM wallet`**: the vault has no EVM asset wallet at
   all, so there is no address to read. Add one in the console (Ethereum, or a
   testnet asset such as ETH_TEST5 on a Sandbox). Step 2. The panel accepts any
