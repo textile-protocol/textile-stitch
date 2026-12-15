@@ -6,11 +6,13 @@
 //! the backoff logic stays in one place.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use alloy_primitives::Address;
 use anyhow::Context;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::Message;
@@ -25,9 +27,154 @@ use crate::time::unix_now_ms;
 
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// How long the whole connect + challenge + acceptance may take. Generous —
-/// this is startup/reconnect, not the quote path.
-const HANDSHAKE_TIMEOUT_SECS: u64 = 15;
+/// How long the bot gives the dial plus the venue's challenge. The venue sends
+/// the challenge as soon as the upgrade completes, so this only has to cover the
+/// network. It is also the whole-handshake budget when the challenge's
+/// `expiresAt` is unreadable, which is how every handshake used to work.
+const PRE_CHALLENGE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The venue's challenge lifetime (`CHALLENGE_TTL_MS` in
+/// `api/src/v2/maker/sessions.ts`). Caps the signing budget when `expiresAt` is
+/// missing or obviously skewed. Counted from when we started dialing, which is
+/// before the venue issued the challenge, so it never runs past the venue's
+/// real deadline.
+const CHALLENGE_TTL: Duration = Duration::from_secs(30);
+
+/// Taken off the challenge's expiry so the session frame is on the wire, not
+/// still being written, when the venue checks it.
+const SEND_MARGIN: Duration = Duration::from_secs(1);
+
+/// The handshake's time limits. A struct so tests can shrink them.
+#[derive(Debug, Clone, Copy)]
+struct HandshakeLimits {
+    pre_challenge: Duration,
+    challenge_ttl: Duration,
+    send_margin: Duration,
+}
+
+const LIMITS: HandshakeLimits = HandshakeLimits {
+    pre_challenge: PRE_CHALLENGE_TIMEOUT,
+    challenge_ttl: CHALLENGE_TTL,
+    send_margin: SEND_MARGIN,
+};
+
+/// Which step of the handshake ran out of time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeStage {
+    /// TCP, TLS or the WebSocket upgrade.
+    Connect,
+    /// Connected, but the venue never sent its challenge.
+    Challenge,
+    /// The signer did not return the session signature in time. With an MPC
+    /// or custody signer this is the slow step.
+    Signature,
+    /// Signed and sent, but the venue never answered with `sessionAccepted`.
+    Acceptance,
+}
+
+/// The handshake ran out of time. `elapsed` is since the dial started;
+/// `budget` is the deadline it ran into, on the same clock.
+#[derive(Debug, thiserror::Error)]
+pub struct HandshakeTimeout {
+    pub stage: HandshakeStage,
+    pub elapsed: Duration,
+    pub budget: Duration,
+}
+
+impl std::fmt::Display for HandshakeTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (elapsed, budget) = (self.elapsed.as_secs_f64(), self.budget.as_secs_f64());
+        match self.stage {
+            HandshakeStage::Connect => write!(
+                f,
+                "venue connect timed out after {elapsed:.1}s (limit {budget:.1}s)"
+            ),
+            HandshakeStage::Challenge => write!(
+                f,
+                "venue sent no session challenge within {elapsed:.1}s of dialing (limit {budget:.1}s)"
+            ),
+            HandshakeStage::Signature => write!(
+                f,
+                "maker session signature not back before the challenge expired: \
+                 gave up after {elapsed:.1}s (deadline {budget:.1}s); the signer is too slow"
+            ),
+            HandshakeStage::Acceptance => write!(
+                f,
+                "venue did not accept the session before the challenge expired: \
+                 gave up after {elapsed:.1}s (deadline {budget:.1}s)"
+            ),
+        }
+    }
+}
+
+/// Did this failure run out of time waiting on the signer? Each retry after one
+/// is another signing request in a custodian's queue, so the reconnect loop
+/// waits longer before trying again.
+pub fn is_slow_signature(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<HandshakeTimeout>()
+            .is_some_and(|t| t.stage == HandshakeStage::Signature)
+    })
+}
+
+/// When signing and acceptance must be done, as an offset from the dial.
+///
+/// The venue closes the socket at the challenge's `expiresAt`, so that is the
+/// deadline, less [`HandshakeLimits::send_margin`]. `remaining_ms` is
+/// `expiresAt` minus our wall clock at the moment the challenge arrived
+/// (`challenge_at`, also an offset from the dial):
+///
+/// - `None` (no `expiresAt`): the TTL counted from the dial.
+/// - outside `(0, ttl]`: our clock disagrees with the venue's, because a fresh
+///   challenge always has about one TTL left. Same TTL fallback.
+/// - otherwise: `challenge_at + remaining`, capped by the TTL from the dial.
+///
+/// Never earlier than `pre_challenge`, the old whole-handshake limit, so a
+/// skewed clock can't make a login fail sooner than it used to.
+fn signing_deadline(
+    limits: HandshakeLimits,
+    challenge_at: Duration,
+    remaining_ms: Option<i64>,
+) -> Duration {
+    let ttl_cap = limits.challenge_ttl.saturating_sub(limits.send_margin);
+    let from_expiry = remaining_ms
+        .filter(|ms| *ms > 0 && (*ms as u128) <= limits.challenge_ttl.as_millis())
+        .map(|ms| {
+            (challenge_at + Duration::from_millis(ms as u64)).saturating_sub(limits.send_margin)
+        });
+    from_expiry
+        .unwrap_or(ttl_cap)
+        .min(ttl_cap)
+        .max(limits.pre_challenge)
+}
+
+/// How long the challenge has left by our clock, in ms. `Ok(None)` when the
+/// frame carries no expiry; `Err` when it carries one we can't read.
+fn challenge_remaining_ms(expires_at: &str, now_ms: u64) -> Result<Option<i64>, ()> {
+    if expires_at.trim().is_empty() {
+        return Ok(None);
+    }
+    let expires_ms = super::iso8601::parse_iso_ms(expires_at).ok_or(())?;
+    Ok(Some(expires_ms as i64 - now_ms as i64))
+}
+
+/// Run `fut` until `deadline` (an offset from `start`), or fail as `stage`.
+async fn within<T>(
+    start: Instant,
+    deadline: Duration,
+    stage: HandshakeStage,
+    fut: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    match tokio::time::timeout_at(start + deadline, fut).await {
+        Ok(result) => result,
+        Err(_) => Err(anyhow::Error::new(HandshakeTimeout {
+            stage,
+            elapsed: start.elapsed(),
+            budget: deadline,
+        })),
+    }
+}
 
 /// Another session took this maker identity over on this chain.
 const VENUE_SUPERSEDED_CODE: u16 = 4001;
@@ -173,14 +320,23 @@ pub async fn connect_and_auth(
     allowed_takers: Option<&BTreeSet<Address>>,
     signer: &DynSigner,
 ) -> anyhow::Result<AuthedSession> {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
-        handshake(url, api_key, maker_id, instance_id, allowed_takers, signer),
+    handshake(
+        url,
+        api_key,
+        maker_id,
+        instance_id,
+        allowed_takers,
+        signer,
+        LIMITS,
     )
     .await
-    .context("venue handshake timed out")?
 }
 
+/// The handshake, in two timed parts. Dial and challenge get
+/// `limits.pre_challenge`. Signing and acceptance get until the challenge
+/// expires (see [`signing_deadline`]), because an MPC or custody signer can take
+/// most of the challenge's life, and quitting before the venue does only means
+/// asking the signer again.
 async fn handshake(
     url: &str,
     api_key: &str,
@@ -188,7 +344,9 @@ async fn handshake(
     instance_id: Option<&str>,
     allowed_takers: Option<&BTreeSet<Address>>,
     signer: &DynSigner,
+    limits: HandshakeLimits,
 ) -> anyhow::Result<AuthedSession> {
+    let start = Instant::now();
     let mut request = url
         .into_client_request()
         .context("building the venue WebSocket request")?;
@@ -203,18 +361,52 @@ async fn handshake(
         HeaderValue::from_str(maker_id).context("maker id is not a valid header value")?,
     );
 
-    let (mut stream, _) = connect_async(request)
-        .await
-        .map_err(classify_connect_error)
-        .context("connecting to venue")?;
+    let (mut stream, _) = within(
+        start,
+        limits.pre_challenge,
+        HandshakeStage::Connect,
+        async {
+            connect_async(request)
+                .await
+                .map_err(classify_connect_error)
+                .context("connecting to venue")
+        },
+    )
+    .await?;
 
     // The venue speaks first: wait for the challenge, ignoring anything else.
-    let challenge = loop {
-        match next_frame(&mut stream).await? {
-            VenueFrame::Challenge(c) => break c,
-            other => debug!(frame = ?other, "ignoring pre-challenge frame"),
+    let challenge = within(
+        start,
+        limits.pre_challenge,
+        HandshakeStage::Challenge,
+        async {
+            loop {
+                match next_frame(&mut stream).await? {
+                    VenueFrame::Challenge(c) => break Ok(c),
+                    other => debug!(frame = ?other, "ignoring pre-challenge frame"),
+                }
+            }
+        },
+    )
+    .await?;
+    let challenge_at = start.elapsed();
+
+    let deadline = match challenge_remaining_ms(&challenge.expires_at, unix_now_ms()) {
+        Ok(remaining_ms) => signing_deadline(limits, challenge_at, remaining_ms),
+        Err(()) => {
+            warn!(
+                expires_at = %challenge.expires_at,
+                "venue challenge expiry unreadable; keeping the old {}s handshake limit",
+                limits.pre_challenge.as_secs()
+            );
+            limits.pre_challenge
         }
     };
+    debug!(
+        challenge_after_ms = challenge_at.as_millis() as u64,
+        deadline_ms = deadline.as_millis() as u64,
+        "venue challenge received; signing the session"
+    );
 
     let challenge_hash = challenge
         .challenge
@@ -228,10 +420,14 @@ async fn handshake(
         challenge_hash,
         issued_at,
     );
-    let signature = signer
-        .sign_typed(&payload)
-        .await
-        .context("signing the maker session challenge")?;
+    let signature = within(start, deadline, HandshakeStage::Signature, async {
+        signer
+            .sign_typed(&payload)
+            .await
+            .context("signing the maker session challenge")
+    })
+    .await?;
+    let signed_at = start.elapsed();
 
     let session = MakerFrame::Session(SessionFrame {
         maker_id: maker_id.to_string(),
@@ -242,17 +438,19 @@ async fn handshake(
         instance_id: instance_id.map(str::to_string),
         allowed_takers: allowed_takers_wire(allowed_takers),
     });
-    stream
-        .send(Message::text(serde_json::to_string(&session)?))
-        .await
-        .context("sending the session frame")?;
-
-    let accepted = loop {
-        match next_frame(&mut stream).await? {
-            VenueFrame::SessionAccepted(a) => break a,
-            other => debug!(frame = ?other, "ignoring pre-acceptance frame"),
+    let accepted = within(start, deadline, HandshakeStage::Acceptance, async {
+        stream
+            .send(Message::text(serde_json::to_string(&session)?))
+            .await
+            .context("sending the session frame")?;
+        loop {
+            match next_frame(&mut stream).await? {
+                VenueFrame::SessionAccepted(a) => break Ok(a),
+                other => debug!(frame = ?other, "ignoring pre-acceptance frame"),
+            }
         }
-    };
+    })
+    .await?;
     info!(
         maker_id,
         instance_id = ?instance_id,
@@ -260,6 +458,8 @@ async fn handshake(
         signing_address = %signer.address(),
         corridors = ?accepted.corridors,
         domain = %challenge.domain.name,
+        sign_ms = (signed_at - challenge_at).as_millis() as u64,
+        handshake_ms = start.elapsed().as_millis() as u64,
         "RFQ session accepted"
     );
     Ok(AuthedSession { stream, accepted })
@@ -378,6 +578,207 @@ mod tests {
             rate_limited(&err),
             Some(Some(std::time::Duration::from_secs(37)))
         );
+    }
+
+    const TEST_LIMITS: HandshakeLimits = LIMITS;
+    #[allow(non_snake_case)]
+    const fn S(secs: u64) -> Duration {
+        Duration::from_secs(secs)
+    }
+    #[allow(non_snake_case)]
+    const fn MS(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn signing_runs_until_the_challenge_expires_less_the_send_margin() {
+        // Challenge arrived 200ms after dialing with 29.8s left by our clock:
+        // the venue closes at 30.0s, we give up at 29.0s.
+        assert_eq!(
+            signing_deadline(TEST_LIMITS, MS(200), Some(29_800)),
+            MS(29_000)
+        );
+        // A 20s custody signature now fits; the old 15s limit did not.
+        assert!(signing_deadline(TEST_LIMITS, MS(200), Some(29_800)) > S(20));
+    }
+
+    #[test]
+    fn a_missing_or_skewed_expiry_falls_back_to_the_ttl_from_the_dial() {
+        let ttl = S(29);
+        assert_eq!(signing_deadline(TEST_LIMITS, MS(300), None), ttl);
+        // Our clock is behind the venue's: the challenge looks like it has a
+        // minute left. The venue still closes at its 30s.
+        assert_eq!(signing_deadline(TEST_LIMITS, MS(300), Some(60_000)), ttl);
+        // Our clock is ahead: the challenge already looks expired.
+        assert_eq!(signing_deadline(TEST_LIMITS, MS(300), Some(-4_000)), ttl);
+        assert_eq!(signing_deadline(TEST_LIMITS, MS(300), Some(0)), ttl);
+    }
+
+    #[test]
+    fn the_deadline_never_drops_below_the_old_limit_or_past_the_ttl() {
+        // A clock a bit ahead leaves only 5s on the challenge by our reckoning.
+        // Don't give up sooner than the old 15s.
+        assert_eq!(
+            signing_deadline(TEST_LIMITS, MS(100), Some(5_000)),
+            PRE_CHALLENGE_TIMEOUT
+        );
+        // A slow challenge plus a full TTL would run past the venue's close,
+        // which started before we got the frame.
+        assert_eq!(signing_deadline(TEST_LIMITS, S(4), Some(30_000)), S(29));
+    }
+
+    #[test]
+    fn the_challenge_expiry_is_read_off_the_frame() {
+        let now = crate::rfq::iso8601::parse_iso_ms("2026-12-15T10:00:00.000Z").unwrap();
+        assert_eq!(
+            challenge_remaining_ms("2026-12-15T10:00:30.000Z", now),
+            Ok(Some(30_000))
+        );
+        assert_eq!(
+            challenge_remaining_ms("2026-12-15T09:59:58.000Z", now),
+            Ok(Some(-2_000))
+        );
+        assert_eq!(challenge_remaining_ms("", now), Ok(None));
+        assert_eq!(challenge_remaining_ms("in thirty seconds", now), Err(()));
+    }
+
+    #[test]
+    fn timeouts_say_which_step_was_slow_and_how_long_it_took() {
+        let msg = |stage| {
+            HandshakeTimeout {
+                stage,
+                elapsed: MS(29_012),
+                budget: S(29),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            msg(HandshakeStage::Connect),
+            "venue connect timed out after 29.0s (limit 29.0s)"
+        );
+        assert!(msg(HandshakeStage::Challenge).starts_with("venue sent no session challenge"));
+        assert!(msg(HandshakeStage::Signature)
+            .starts_with("maker session signature not back before the challenge expired"));
+        assert!(msg(HandshakeStage::Acceptance)
+            .starts_with("venue did not accept the session before the challenge expired"));
+
+        let slow = anyhow::Error::new(HandshakeTimeout {
+            stage: HandshakeStage::Signature,
+            elapsed: S(29),
+            budget: S(29),
+        });
+        assert!(is_slow_signature(&slow));
+        let quiet = anyhow::Error::new(HandshakeTimeout {
+            stage: HandshakeStage::Challenge,
+            elapsed: S(15),
+            budget: S(15),
+        });
+        assert!(!is_slow_signature(&quiet));
+    }
+
+    /// A signer that answers after `delay`, like a custody backend waiting on
+    /// its co-signer.
+    struct DelayedSigner {
+        inner: crate::signer::LocalSigner,
+        delay: Duration,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::signer::Signer for DelayedSigner {
+        async fn sign_digest(&self, digest: alloy_primitives::B256) -> anyhow::Result<[u8; 65]> {
+            tokio::time::sleep(self.delay).await;
+            self.inner.sign_digest(digest).await
+        }
+
+        fn address(&self) -> Address {
+            self.inner.address()
+        }
+    }
+
+    fn delayed_signer(delay: Duration) -> DynSigner {
+        let key = k256::ecdsa::SigningKey::from_slice(&[7u8; 32]).unwrap();
+        std::sync::Arc::new(DelayedSigner {
+            inner: crate::signer::LocalSigner::new(key),
+            delay,
+        })
+    }
+
+    /// A venue on a local socket that issues a challenge with `ttl` to live,
+    /// then accepts any session frame. Shuts the socket at expiry like the
+    /// real one, if no session frame came.
+    async fn fake_venue(ttl: Duration) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let expires =
+                crate::rfq::iso8601::format_iso_ms(unix_now_ms() + ttl.as_millis() as u64);
+            let challenge = serde_json::json!({
+                "type": "challenge",
+                "challenge": format!("0x{}", "ab".repeat(32)),
+                "expiresAt": expires,
+                "domain": { "name": "Textile Maker Session (TEST)", "version": "1" },
+            });
+            ws.send(Message::text(challenge.to_string())).await.unwrap();
+            match tokio::time::timeout(ttl, ws.next()).await {
+                Ok(Some(Ok(Message::Text(_)))) => {
+                    let accepted = serde_json::json!({
+                        "type": "sessionAccepted",
+                        "makerId": "mk_test",
+                        "signingAddress": "0x0000000000000000000000000000000000000001",
+                        "heartbeatIntervalMs": 15000,
+                        "heartbeatTimeoutMs": 45000,
+                        "corridors": ["cngn-usdt"],
+                    });
+                    let _ = ws.send(Message::text(accepted.to_string())).await;
+                    let _ = ws.next().await;
+                }
+                _ => {
+                    let _ = ws
+                        .close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                            code: 1008.into(),
+                            reason: "session challenge expired".into(),
+                        }))
+                        .await;
+                }
+            }
+        });
+        format!("ws://127.0.0.1:{port}/v2/maker/stream")
+    }
+
+    /// Scaled down 10x: a 3s challenge, the old limit at 1.5s, a signer that
+    /// takes 2s. The old single timeout gave up on this login; now it lands.
+    const SCALED: HandshakeLimits = HandshakeLimits {
+        pre_challenge: MS(1_500),
+        challenge_ttl: S(3),
+        send_margin: MS(100),
+    };
+
+    #[tokio::test]
+    async fn a_signer_slower_than_the_old_limit_still_logs_in_before_the_challenge_expires() {
+        let url = fake_venue(S(3)).await;
+        let signer = delayed_signer(S(2));
+        let authed = handshake(&url, "key", "mk_test", None, None, &signer, SCALED)
+            .await
+            .expect("accepted");
+        assert_eq!(authed.accepted.corridors, vec!["cngn-usdt"]);
+    }
+
+    #[tokio::test]
+    async fn a_signer_slower_than_the_challenge_is_reported_as_the_slow_step() {
+        let url = fake_venue(S(3)).await;
+        let signer = delayed_signer(S(5));
+        let started = std::time::Instant::now();
+        let err = handshake(&url, "key", "mk_test", None, None, &signer, SCALED)
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert!(is_slow_signature(&err), "{err:#}");
+        assert!(format!("{err:#}").contains("signature not back"), "{err:#}");
+        // Gave up just before the venue would have, not at the 5s signer.
+        let took = started.elapsed();
+        assert!(took >= MS(2_700) && took < MS(3_200), "{took:?}");
     }
 
     #[test]

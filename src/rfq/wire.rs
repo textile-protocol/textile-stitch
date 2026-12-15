@@ -41,6 +41,9 @@ pub enum VenueFrame {
 pub struct ChallengeFrame {
     /// 32-byte hex challenge, echoed back verbatim in the session frame.
     pub challenge: String,
+    /// When the venue stops accepting an answer, ISO-8601 UTC. The bot signs
+    /// until then. Empty if the venue left it out.
+    #[serde(default)]
     pub expires_at: String,
     pub domain: SessionDomain,
 }

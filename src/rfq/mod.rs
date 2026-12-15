@@ -1129,6 +1129,13 @@ const HANDOVER_RETRY_MS: u64 = 250;
 /// seconds, without ever leaving the bot more than two seconds late.
 const HANDOVER_RETRY_MAX_MS: u64 = 2_000;
 
+/// Least wait after a login failed because the signer didn't answer before the
+/// challenge expired. The abandoned request may still be in the custodian's
+/// queue, and retrying on the normal 1s/2s/4s schedule stacks another signing
+/// request (and approval prompt) on top of it every few seconds. One challenge
+/// lifetime gives the first one time to clear.
+const SLOW_SIGNER_RETRY_FLOOR: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Normal backoff ceiling.
 const BACKOFF_MAX_SECS: u64 = 30;
 
@@ -1163,7 +1170,8 @@ impl Backoff {
             self.fast_attempts = 0;
             self.retry_after = session::rate_limited(err)
                 .flatten()
-                .map(|wait| wait.min(RETRY_AFTER_MAX));
+                .map(|wait| wait.min(RETRY_AFTER_MAX))
+                .or_else(|| session::is_slow_signature(err).then_some(SLOW_SIGNER_RETRY_FLOOR));
         }
     }
 
@@ -4937,6 +4945,34 @@ mod tests {
         let mut b = Backoff::default();
         b.note(&rate_limited(None));
         assert_eq!(b.next_delay_with(0.0), SECS(1));
+    }
+
+    fn handshake_timeout(stage: session::HandshakeStage) -> anyhow::Error {
+        anyhow::Error::new(session::HandshakeTimeout {
+            stage,
+            elapsed: SECS(29),
+            budget: SECS(29),
+        })
+    }
+
+    #[test]
+    fn a_signer_that_missed_the_challenge_waits_out_a_challenge_lifetime() {
+        // Each retry is another signing request at the custodian, so the
+        // first retry waits at least one challenge lifetime.
+        let mut b = Backoff::default();
+        b.note(&handshake_timeout(session::HandshakeStage::Signature));
+        assert_eq!(b.next_delay_with(0.0), SLOW_SIGNER_RETRY_FLOOR);
+
+        // Slow network steps are not the signer's fault: normal schedule.
+        for stage in [
+            session::HandshakeStage::Connect,
+            session::HandshakeStage::Challenge,
+            session::HandshakeStage::Acceptance,
+        ] {
+            let mut b = Backoff::default();
+            b.note(&handshake_timeout(stage));
+            assert_eq!(b.next_delay_with(0.0), SECS(1), "{stage:?}");
+        }
     }
 
     /// A signer that takes longer than any reply budget, for pinning the
