@@ -156,7 +156,9 @@ pub fn check_window(att: &NavAttestation, now_secs: u64) -> Result<(), AttestRej
 }
 
 /// What live settlement may exceed the signed floor by, plus one unit for
-/// rounding: the yield ceiling over the in-flight window.
+/// rounding: the yield ceiling over the in-flight window. Warp signs a yield
+/// vault's floor a millionth under the balance it read, and that comes out of
+/// this allowance too.
 pub fn accrual_allowance(live_settlement: U256) -> U256 {
     live_settlement * U256::from(MAX_YIELD_APY_BPS * ATTESTATION_IN_FLIGHT_SECS)
         / U256::from(10_000u128 * SECONDS_PER_YEAR)
@@ -399,6 +401,23 @@ mod tests {
             check_attestation(&att, &live(), PRICE),
             Err(AttestRejectReason::Figures)
         );
+    }
+
+    /// Warp signs a yield vault's settlement floor a millionth under the balance it
+    /// read (`SETTLEMENT_FLOOR_MARGIN_DIVISOR` in packages/warp/src/attest/mod.rs), so
+    /// that the adapter's rounding cannot void the attestation. That floor has to
+    /// pass here, with room left for the yield.
+    #[test]
+    fn warps_settlement_floor_margin_is_inside_the_allowance() {
+        let l = live();
+        let mut att = honest(PRICE);
+        att.free_settlement = l.free_settlement - l.free_settlement / U256::from(1_000_000u64);
+        att.nav = Some(nav(att.free_settlement, att.free_corridor, PRICE, 6, 18));
+        assert_eq!(check_attestation(&att, &l, PRICE), Ok(()));
+        // 10 of the 39 units are the margin; 28 more of yield still pass.
+        let mut later = l;
+        later.free_settlement += U256::from(28u64);
+        assert_eq!(check_attestation(&att, &later, PRICE), Ok(()));
     }
 
     #[test]
