@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use alloy_primitives::{Address, Bytes, U256};
 use anyhow::{anyhow, Context};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use stitch_bot::app::banner::print_startup_banner;
 use stitch_bot::app::cli::{parse, Command};
@@ -39,7 +39,9 @@ use stitch_bot::closer::strategy::{PoolParams, StrategyConfig};
 use stitch_bot::config::{Config, PoolConfig};
 use stitch_bot::pricing::cache::{FeedPolicy, PriceCache};
 use stitch_bot::pricing::clamped;
-use stitch_bot::pricing::feed::{HttpFeed, PriceFeed, Quote};
+use stitch_bot::pricing::feed::{
+    is_otc_url, otc_poll_delay, HttpFeed, OtcRefusal, PriceFeed, Quote,
+};
 use stitch_bot::pricing::lean::{LeanDecision, LeanMode, LeanParams, LeanState};
 use stitch_bot::pricing::off_hours::{self, OffHours, Session};
 use stitch_bot::pricing::quote::oracle_rate_ray;
@@ -170,6 +172,7 @@ struct FeedGuards {
     prices: PriceCache,
     staleness_secs: u64,
     fetched: std::collections::HashSet<String>,
+    otc_retries: HashMap<String, (u32, tokio::time::Instant)>,
 }
 
 impl FeedGuards {
@@ -178,6 +181,7 @@ impl FeedGuards {
             prices,
             staleness_secs,
             fetched: Default::default(),
+            otc_retries: HashMap::new(),
         }
     }
 
@@ -186,15 +190,42 @@ impl FeedGuards {
     }
 
     async fn fetch(&mut self, feed_url: &str, feed: &impl PriceFeed) -> Option<Quote> {
+        if self
+            .otc_retries
+            .get(feed_url)
+            .is_some_and(|(_, retry)| *retry > tokio::time::Instant::now())
+        {
+            return None;
+        }
         if self.fetched.insert(feed_url.to_string()) {
             let started = tokio::time::Instant::now();
             match feed.fetch().await {
                 Ok(quote) => {
+                    self.otc_retries.remove(feed_url);
                     self.prices.admit(started, feed_url, quote, unix_now());
                 }
                 Err(e) => {
-                    warn!(feed = %stitch_bot::changelog::params::redact(&feed_url), error = %e, "feed fetch failed; skipping its pools this tick");
                     self.prices.invalidate(feed_url);
+                    if is_otc_url(feed_url) {
+                        let (failures, retry) = self
+                            .otc_retries
+                            .entry(feed_url.into())
+                            .or_insert((0, started));
+                        *retry = tokio::time::Instant::now() + otc_poll_delay(failures, false);
+                        match e.downcast_ref::<OtcRefusal>() {
+                            Some(OtcRefusal("operator_disabled")) => {
+                                debug!(reason_code = "operator_disabled", "OTC price paused");
+                            }
+                            reason => {
+                                warn!(
+                                    reason_code = reason.map_or("fetch_failed", |r| r.0),
+                                    "OTC price unavailable"
+                                );
+                            }
+                        }
+                    } else {
+                        warn!(feed = %stitch_bot::changelog::params::redact(&feed_url), error = %e, "feed fetch failed; skipping its pools this tick");
+                    }
                 }
             }
         }

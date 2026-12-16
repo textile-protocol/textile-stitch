@@ -3318,7 +3318,7 @@ fn on_feed_fetch(
     }
 }
 
-/// Refresh one feed URL every second. A failed fetch invalidates the cached
+/// Refresh one feed URL every second while live. A failed fetch invalidates the cached
 /// quote — RFQ fails closed instead of holding the last print. The jump
 /// guard starts from the print it last trusted before a restart, when the
 /// config folder has one (see [`crate::pricing::anchor`]).
@@ -3326,10 +3326,29 @@ async fn price_loop(url: String, basis: crate::pricing::feed::PriceBasis, cache:
     let feed = HttpFeed::new(&url)
         .with_basis(basis)
         .with_spread_gate(cache.spread_gate());
+    let otc = crate::pricing::feed::is_otc_url(&url);
+    let mut failures = 0;
     loop {
         let started = tokio::time::Instant::now();
-        on_feed_fetch(started, &cache, &url, feed.fetch().await);
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let result = feed.fetch().await;
+        let live = result.is_ok();
+        if otc && !live {
+            cache.invalidate(&url);
+            let reason = result
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<crate::pricing::feed::OtcRefusal>())
+                .map_or("fetch_failed", |refusal| refusal.0);
+            debug!(reason_code = reason, "OTC price withheld");
+        } else {
+            on_feed_fetch(started, &cache, &url, result);
+        }
+        let delay = if otc {
+            crate::pricing::feed::otc_poll_delay(&mut failures, live)
+        } else {
+            std::time::Duration::from_secs(1)
+        };
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -3354,7 +3373,7 @@ fn on_desk_fetch(
                     prices.admit(started, url, quote, now);
                 }
                 Err(e) => {
-                    debug!(feed = %crate::changelog::params::redact(url), error = %e, "desk feed has no usable price");
+                    debug!(reason_code = %e, "desk feed has no usable price");
                     prices.invalidate(url);
                 }
             }
@@ -3368,13 +3387,13 @@ fn on_desk_fetch(
             }
         }
         DeskFetch::Failed(e) => {
-            debug!(feed = %crate::changelog::params::redact(url), error = %e, "desk feed fetch failed");
+            debug!(reason_code = %e, "desk feed fetch failed");
             prices.invalidate(url);
         }
     }
 }
 
-/// Poll one desk feed every second, with the other feeds.
+/// Poll each desk independently. Back off only after withholding its price.
 async fn desk_loop(
     url: String,
     basis: crate::pricing::feed::PriceBasis,
@@ -3383,16 +3402,21 @@ async fn desk_loop(
 ) {
     let client = crate::net::http_client();
     let asked_off_hours = off_hours::requests_off_hours(&url);
+    let mut failures = 0;
     loop {
         let started = tokio::time::Instant::now();
         let fetched = match crate::pricing::desk::fetch(&client, &url).await {
             Ok((status, body)) => {
                 crate::pricing::desk::classify(status, &body, basis, asked_off_hours, unix_now())
             }
-            Err(e) => crate::pricing::desk::DeskFetch::Failed(format!("{e:#}")),
+            Err(_) => crate::pricing::desk::DeskFetch::Failed("transport_failed".into()),
         };
+        use crate::pricing::desk::{DeskFetch, DeskReading, DeskStatus};
+        let live = matches!(&fetched, DeskFetch::Answered {
+            reading: DeskReading::Shared(info), quote: Ok(_),
+        } if info.status == DeskStatus::Live);
         on_desk_fetch(started, &prices, &desks, &url, fetched, unix_now());
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(crate::pricing::feed::otc_poll_delay(&mut failures, live)).await;
     }
 }
 
@@ -6505,6 +6529,112 @@ mod tests {
             170,
         );
         assert_eq!(desks.get(DESK_URL), Some((DeskReading::Gone, 170)));
+    }
+
+    #[tokio::test]
+    async fn polling_withdraws_and_restores_only_the_disabled_desk() {
+        use axum::{http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let paused = Arc::new(AtomicBool::new(true));
+        let serve = paused.clone();
+        let app = Router::new().route("/price", get(move || {
+            let disabled = serve.load(Ordering::SeqCst);
+            async move {
+                let status = if disabled { "disabled" } else { "live" };
+                let desk = json!({
+                    "status": status, "chainId": 8453,
+                    "collateralToken": COLLATERAL, "debtToken": DEBT, "takers": [DESK_TAKER],
+                    "account": { "collateral": "1000000000000", "debt": "1000000000000" },
+                    "maxOrderDebt": "1000000000000",
+                });
+                if disabled {
+                    (StatusCode::SERVICE_UNAVAILABLE,
+                            [("X-Otc-Reason", "operator_disabled")], Json(json!({
+                        "status": status, "reasonCode": "operator_disabled", "desk": desk
+                    }))).into_response()
+                } else {
+                    (StatusCode::OK, Json(json!({
+                        "price": 1.0, "bid": 0.995, "ask": 1.005, "timestamp": unix_now(), "desk": desk
+                    }))).into_response()
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/price?otc=fixture&pair=cngn-usdt",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut engine = desk_engine();
+        engine.desks.feeds[0].spec.feed_url = url.clone();
+        let prices = fresh_prices();
+        let canonical = prices.get("http://feed").unwrap();
+        prices.set(url.clone(), desk_quote(0.995, 1.005));
+        prices.set(DESK_URL.into(), desk_quote(0.995, 1.005));
+        let unrelated = prices.get(DESK_URL).unwrap();
+        let dedicated_url = format!("{url}&dedicated=1");
+        prices.set(dedicated_url.clone(), desk_quote(0.995, 1.005));
+        let dedicated = tokio::spawn(price_loop(
+            dedicated_url.clone(),
+            crate::pricing::feed::PriceBasis::Served,
+            prices.clone(),
+        ));
+        let task = tokio::spawn(desk_loop(
+            url.clone(),
+            crate::pricing::feed::PriceBasis::Served,
+            prices.clone(),
+            engine.desks.cache.clone(),
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while prices.get(&dedicated_url).is_some()
+                || !matches!(engine.desks.cache.get(&url),
+                Some((DeskReading::Shared(info), _)) if info.status == DeskStatus::Disabled)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("first nonlive response withdraws the desk print");
+        assert!(prices.get(&url).is_none());
+        assert_eq!(prices.get("http://feed"), Some(canonical));
+        assert_eq!(prices.get(DESK_URL), Some(unrelated));
+
+        let desk = quoted(&mut engine, exact_input_request("paused"), &prices).await;
+        assert_eq!(
+            desk.buy_amount,
+            plain_bid_at(200, "public").await.buy_amount
+        );
+        engine.reservations = Reservations::new();
+        let other = QuoteRequestFrame {
+            taker: OTHER.into(),
+            ..exact_input_request("other")
+        };
+        let other = quoted(&mut engine, other, &prices).await;
+        assert_eq!(other.buy_amount, desk.buy_amount);
+
+        engine.reservations = Reservations::new();
+        paused.store(false, Ordering::SeqCst);
+        tokio::time::timeout(std::time::Duration::from_secs(9), async {
+            while prices.get(&url).is_none()
+                || prices.get(&dedicated_url).is_none()
+                || !matches!(
+                    engine.desks.cache.get(&url),
+                    Some((DeskReading::Shared(info), _)) if info.status == DeskStatus::Live
+                )
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("desk price returns after polling a fresh live response");
+        let recovered = quoted(&mut engine, exact_input_request("recovered"), &prices).await;
+        assert!(atoms(&recovered.buy_amount) > atoms(&desk.buy_amount));
+        task.abort();
+        dedicated.abort();
+        server.abort();
     }
 
     /// `fresh_prices`, but the feed also publishes the reference book the

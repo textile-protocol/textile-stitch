@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use alloy_primitives::{Address, U256};
 use serde::Deserialize;
 
-use crate::pricing::feed::{check_session, parse_quote, PriceBasis, Quote};
+use crate::pricing::feed::{check_session, otc_reason, parse_quote, PriceBasis, Quote};
 use crate::pricing::tick::feed_age_secs;
 
 /// The feed's verdict on the desk's price.
@@ -68,7 +68,7 @@ pub enum DeskReading {
     Gone,
 }
 
-/// One fetch, classified. Built once a second per desk feed, so the size
+/// One fetch, classified. Built once per poll, so the size
 /// gap between the variants costs nothing worth boxing for.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
@@ -169,16 +169,19 @@ pub fn classify(
     }
     let desk = match parse_desk(body) {
         Ok(desk) => desk,
-        Err(e) => return DeskFetch::Failed(format!("{e:#}")),
+        Err(_) => return DeskFetch::Failed("invalid_desk".into()),
     };
     let Some(info) = desk else {
         return DeskFetch::Failed(format!("HTTP {status} without a desk"));
     };
+    let live = info.status == DeskStatus::Live;
     let reading = DeskReading::Shared(info);
-    let quote = if status == 200 {
-        print_of(body, basis, asked_off_hours, now).map_err(|e| format!("{e:#}"))
+    let quote = if status == 200 && live {
+        print_of(body, basis, asked_off_hours, now).map_err(|_| "invalid_price".into())
     } else {
-        Err(format!("HTTP {status}"))
+        let value: Option<serde_json::Value> = serde_json::from_str(body).ok();
+        let code = otc_reason(value.as_ref().and_then(|v| v["reasonCode"].as_str()));
+        Err(code.into())
     };
     DeskFetch::Answered { reading, quote }
 }

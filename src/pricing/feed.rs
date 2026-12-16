@@ -8,7 +8,10 @@
 //! "clamped"`), which maker-side quoting quotes wider (see
 //! [`crate::pricing::clamped`]).
 
+use std::time::Duration;
+
 use anyhow::Context as _;
+use rand::Rng;
 use serde::Deserialize;
 
 use crate::net::http_client;
@@ -252,6 +255,7 @@ pub struct HttpFeed {
     /// The URL asks for off-hours prices (`offHours=1`, see
     /// [`crate::pricing::off_hours::feed_request_url`]).
     off_hours: bool,
+    otc: bool,
     spread_gate: Option<std::sync::Arc<Gate>>,
 }
 
@@ -260,6 +264,7 @@ impl HttpFeed {
         let url = url.into();
         Self {
             off_hours: off_hours::requests_off_hours(&url),
+            otc: is_otc_url(&url),
             url,
             client: http_client(),
             basis: PriceBasis::Served,
@@ -283,16 +288,61 @@ impl HttpFeed {
     }
 }
 
+/// Match the dedicated desk URL without exposing the query in logs.
+pub fn is_otc_url(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| url.query_pairs().any(|(name, _)| name == "otc"))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct OtcRefusal(pub &'static str);
+
+/// Recognize only API-defined codes. Never log a response body or arbitrary header.
+pub fn otc_reason(value: Option<&str>) -> &'static str {
+    match value {
+        Some("operator_disabled") => "operator_disabled",
+        Some("loss_limit") => "loss_limit",
+        Some("unset") => "unset",
+        Some("not_a_price") => "not_a_price",
+        Some("crossed") => "crossed",
+        Some("no_reference") => "no_reference",
+        Some("buy_off_band") => "buy_off_band",
+        Some("sell_off_band") => "sell_off_band",
+        Some("off_sanity") => "off_sanity",
+        _ => "unavailable",
+    }
+}
+
+/// Advance only after invalidating the desk price. A live response resets
+/// the delay to the normal poll interval; failed responses wait up to 8 s.
+pub fn otc_poll_delay(failures: &mut u32, live: bool) -> Duration {
+    if live {
+        *failures = 0;
+        return Duration::from_secs(1);
+    }
+    *failures = failures.saturating_add(1).min(3);
+    let ceiling_ms = 1000 << *failures;
+    Duration::from_millis(rand::thread_rng().gen_range(ceiling_ms * 3 / 4..=ceiling_ms))
+}
+
 impl PriceFeed for HttpFeed {
     async fn fetch(&self) -> anyhow::Result<Quote> {
         // Transport and status errors drop the URL: reqwest prints it, and a
         // feed URL can carry an API key or a desk feed's `otc` key.
-        let body = self
+        let response = self
             .client
             .get(&self.url)
             .send()
             .await
-            .map_err(reqwest::Error::without_url)?
+            .map_err(reqwest::Error::without_url)?;
+        if self.otc && response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            let reason = response
+                .headers()
+                .get("X-Otc-Reason")
+                .and_then(|v| v.to_str().ok());
+            return Err(OtcRefusal(otc_reason(reason)).into());
+        }
+        let body = response
             .error_for_status()
             .map_err(reqwest::Error::without_url)?
             .text()
@@ -325,6 +375,17 @@ fn switch_revision(body: &str) -> Option<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn otc_backoff_is_bounded_and_resets_on_a_live_print() {
+        let mut failures = 0;
+        for bounds in [1500..=2000, 3000..=4000, 6000..=8000, 6000..=8000] {
+            assert!(bounds.contains(&otc_poll_delay(&mut failures, false).as_millis()));
+        }
+        assert_eq!(otc_poll_delay(&mut failures, true), Duration::from_secs(1));
+        assert_eq!(failures, 0);
+        assert_eq!(otc_reason(Some("arbitrary upstream text")), "unavailable");
+    }
 
     fn parse(body: &str) -> serde_json::Result<Quote> {
         serde_json::from_str(body)
