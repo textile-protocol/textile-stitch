@@ -4,6 +4,7 @@ import {
   formatRate,
   pairSymbols,
   sideQuote,
+  quoteWording,
   sideText,
   switchUnit,
 } from './spreadUnits'
@@ -32,20 +33,58 @@ describe('pairSymbols', () => {
   })
 })
 
+describe('quoteWording', () => {
+  const pair = { collateral: 'cNGN', debt: 'USDT' }
+  it('prices the debt on a forward pool, where the feed reads under 1', () => {
+    // 1,510.39 cNGN per USDT, published as USDT per cNGN.
+    expect(quoteWording(pair, 1 / 1510.39)).toEqual({
+      pricesDebt: true,
+      priced: 'USDT',
+      counted: 'cNGN',
+      unit: 'cNGN per USDT',
+    })
+  })
+  it('leaves a reversed pool the way its feed already reads', () => {
+    // The same market as USDT / cNGN: collateral USDT, debt cNGN.
+    expect(quoteWording({ collateral: 'USDT', debt: 'cNGN' }, 1510.39)).toEqual({
+      pricesDebt: false,
+      priced: 'USDT',
+      counted: 'cNGN',
+      unit: 'cNGN per USDT',
+    })
+  })
+  it('falls back to the generic unit without symbols', () => {
+    expect(quoteWording(null, 0.5).unit).toBe('collateral per debt')
+    expect(quoteWording(null, 2).unit).toBe('debt per collateral')
+  })
+})
+
 describe('sideText', () => {
-  it('says the bot is the one buying or selling, and what', () => {
+  it('names the token the rate prices, and the bot\'s side of it', () => {
+    // The rate is wCOP per USDT, so it prices USDT: the bot buying wCOP is
+    // the bot selling USDT.
+    expect(sideText('buy', 'USDT', true)).toEqual({
+      label: 'Spread when the bot sells USDT',
+      hint: 'A taker is buying USDT. How much more than the mid the bot charges for it.',
+    })
+    expect(sideText('sell', 'USDT', true)).toEqual({
+      label: 'Spread when the bot buys USDT',
+      hint: 'A taker is selling USDT. How much less than the mid the bot pays for it.',
+    })
+  })
+  it('stays on the collateral when the rate prices that', () => {
     expect(sideText('buy', 'wCOP')).toEqual({
       label: 'Spread when the bot buys wCOP',
-      hint: "A taker is selling wCOP. The bot's edge over the mid on that fill.",
+      hint: 'A taker is selling wCOP. How much less than the mid the bot pays for it.',
     })
     expect(sideText('sell', 'wCOP')).toEqual({
       label: 'Spread when the bot sells wCOP',
-      hint: "A taker is buying wCOP. The bot's edge over the mid on that fill.",
+      hint: 'A taker is buying wCOP. How much more than the mid the bot charges for it.',
     })
   })
   it('still names the bot on a pool with no symbols', () => {
-    expect(sideText('buy', null).label).toBe('Spread when the bot buys')
-    expect(sideText('sell', null).label).toBe('Spread when the bot sells')
+    expect(sideText('buy', null).label).toBe('Spread when the bot buys the collateral')
+    expect(sideText('sell', null, true).label).toBe('Spread when the bot buys the debt token')
   })
 })
 

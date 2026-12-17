@@ -41,26 +41,35 @@ export default function SpreadFields({
   onChange: (next: Spreads) => void
 }) {
   const feed = useFeedMid(feedUrl)
-  // The base is the pool's collateral, the token the bot buys and sells.
-  const buyText = sideText('buy', symbols?.base ?? null)
-  const sellText = sideText('sell', symbols?.base ?? null)
+  // Which token the rate prices, the same rule the settings form uses: on a
+  // forward corridor (cNGN / USDT) the readable rate is cNGN per USDT, so it
+  // prices the quote and the bot buying the base IS the bot selling the
+  // quote. A reversed corridor is already quoted that way up and prices the
+  // base. Before the feed answers, the common shape is the safe guess.
+  const pricesQuote = feed.status === 'ok' ? feed.mid.price <= 1 : true
+  const named = (pricesQuote ? symbols?.quote : symbols?.base) ?? null
+  const buyText = sideText('buy', named, pricesQuote)
+  const sellText = sideText('sell', named, pricesQuote)
   return (
     <>
+      {/* Bid first, then ask, so the two rates read low to high. On a forward
+          corridor the bot's sell-base side is its bid for the quote and
+          leads; on a reversed one its buy-base side is. */}
       <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <SpreadField
-          label={buyText.label}
-          hint={buyText.hint}
-          value={spreads.buy}
-          disabled={false}
-          onChange={(v) => onChange({ ...spreads, buy: v })}
-        />
-        <SpreadField
-          label={sellText.label}
-          hint={sellText.hint}
-          value={spreads.sell}
-          disabled={false}
-          onChange={(v) => onChange({ ...spreads, sell: v })}
-        />
+        {[pricesQuote ? 'sell' : 'buy', pricesQuote ? 'buy' : 'sell'].map((key) => {
+          const side = key as 'buy' | 'sell'
+          const text = side === 'buy' ? buyText : sellText
+          return (
+            <SpreadField
+              key={side}
+              label={text.label}
+              hint={text.hint}
+              value={spreads[side]}
+              disabled={false}
+              onChange={(v) => onChange({ ...spreads, [side]: v })}
+            />
+          )
+        })}
       </div>
       {/* Quick picks: a word instead of a number, for an operator who doesn't
           think in bps. Each sets both sides to the same per-side value; the

@@ -30,6 +30,7 @@ import {
   formatRate,
   pairSymbols,
   sideQuote,
+  quoteWording,
   sideText,
   switchUnit,
   type Side,
@@ -580,43 +581,67 @@ function SpreadSides({
     onSwitch: () =>
       set(side, switchUnit(side, draft[side], savedMid, draft.minSpreadBps)),
   })
-  const preview = (side: Side) => (
-    <SpreadPreview
-      side={side}
-      spread={draft[side]}
-      mid={mid}
-      minSpreadBps={draft.minSpreadBps}
-      unit={unit}
+  // Nothing to quote without a mid or a number: the field shows its hint
+  // instead, so the slot is never a blank line where the offer should be.
+  const preview = (side: Side) =>
+    mid !== null && draft[side].value.trim() !== '' ? (
+      <SpreadPreview
+        side={side}
+        spread={draft[side]}
+        mid={mid}
+        minSpreadBps={draft.minSpreadBps}
+        symbols={symbols}
+      />
+    ) : undefined
+  // Which token the quote prices, and so which side of it each field sets.
+  // On a forward pool (cNGN / USDT) the rate reads cNGN per USDT and prices
+  // the DEBT, so the bot buying cNGN is the bot selling USDT; a reversed pool
+  // (USDT / cNGN) is already quoted that way up and prices the collateral.
+  // With no mid there is no rate on screen either, so the common shape (a
+  // local currency against the dollar) is the safe guess.
+  const quoted = quoteWording(symbols, mid ?? 0)
+  const named = quoted.priced ?? (quoted.pricesDebt ? symbols?.debt : symbols?.collateral) ?? null
+  const buyText = sideText('buy', named, quoted.pricesDebt)
+  const sellText = sideText('sell', named, quoted.pricesDebt)
+  const buyField = (
+    <SpreadField
+      label={buyText.label}
+      hint={buyText.hint}
+      value={draft.buy}
+      disabled={!loaded.editable}
+      onChange={(v) => set('buy', v)}
+      units={units('buy')}
+      preview={preview('buy')}
     />
   )
-  const buyText = sideText('buy', symbols?.collateral ?? null)
-  const sellText = sideText('sell', symbols?.collateral ?? null)
+  const sellField = (
+    <SpreadField
+      label={sellText.label}
+      hint={sellText.hint}
+      value={draft.sell}
+      disabled={!loaded.editable}
+      onChange={(v) => set('sell', v)}
+      units={units('sell')}
+      preview={preview('sell')}
+    />
+  )
   return (
     <div className="space-y-4">
+      {/* Bid first, then ask, so the two rates read low to high like any
+          quote. On a forward pool the bot's buy-collateral side IS its ask
+          for the debt, so it sits on the right; on a reversed pool it is the
+          bid and leads. */}
       <div className="grid gap-4 sm:grid-cols-2">
-        <SpreadField
-          label={buyText.label}
-          hint={buyText.hint}
-          value={draft.buy}
-          disabled={!loaded.editable}
-          onChange={(v) => set('buy', v)}
-          units={units('buy')}
-          preview={preview('buy')}
-        />
-        <SpreadField
-          label={sellText.label}
-          hint={sellText.hint}
-          value={draft.sell}
-          disabled={!loaded.editable}
-          onChange={(v) => set('sell', v)}
-          units={units('sell')}
-          preview={preview('sell')}
-        />
+        {quoted.pricesDebt ? sellField : buyField}
+        {quoted.pricesDebt ? buyField : sellField}
       </div>
       {mid !== null && (
         <p className="text-xs text-faint">
-          Mid now: <span className="tabular-nums text-muted">{formatRate(1 / mid)}</span>{' '}
-          {unit}, from the pool's price feed.
+          Mid now:{' '}
+          <span className="tabular-nums text-muted">
+            {formatRate(quoted.pricesDebt ? 1 / mid : mid)}
+          </span>{' '}
+          {quoted.unit}, from the pool's price feed.
         </p>
       )}
       {absolute && loaded.spreadFloorOwner && (
@@ -683,34 +708,54 @@ function FloorOwnerNote({
   )
 }
 
-/** What one side quotes at the current mid, in the pool's rate and in bps. */
+/** What the bot is offering right now, in plain words: the token the rate
+ * prices, the side it quotes on that token, and the rate itself. No bps and
+ * no distance from the mid here; the input above is the bps, and the mid has
+ * its own line under the two fields. */
 function SpreadPreview({
   side,
   spread,
   mid,
   minSpreadBps,
-  unit,
+  symbols,
 }: {
   side: Side
   spread: Spread
-  mid: number | null
+  mid: number
   minSpreadBps: string
-  unit: string
+  /** The pool's two symbols, or null on a pool labelled by addresses. */
+  symbols: { collateral: string; debt: string } | null
 }) {
-  if (mid === null || spread.value.trim() === '') return null
   const quote = sideQuote(side, spread, mid, minSpreadBps)
-  if (!quote) return <span className="text-warning">This spread doesn't price at the current mid.</span>
-  // "Wide of the mid", not "less" or "more": the rate shown is collateral per
-  // debt, where the bid is the HIGHER number, so "pays 10 bps less than the
-  // mid" printed next to a rate above the mid read upside down. The distance
-  // is what the spread sets; which side is which the label already says.
-  return (
+  if (!quote)
+    return (
+      <span className="text-warning">This spread doesn't price at the current mid.</span>
+    )
+  const { pricesDebt, priced, counted, unit } = quoteWording(symbols, mid)
+  // `sideQuote` returns collateral per debt. Said the way the pool is quoted,
+  // the bot's buy-COLLATERAL side is where it sells the priced token on a
+  // forward pool (buying cNGN is selling USDT) and where it buys it on a
+  // reversed one. Worded the other way round it sat next to a rate above the
+  // mid and read upside down.
+  const verb = (side === 'buy') === pricesDebt ? 'sell' : 'buy'
+  const rate = (
     <span className="tabular-nums">
-      The bot {side === 'buy' ? 'buys' : 'sells'} at{' '}
-      <span className="font-bold text-muted">{formatRate(quote.rate)}</span> {unit} ·{' '}
-      {quote.bps.toFixed(1)} bps wide of the mid
-      {quote.floored && ' (minimum spread)'}
+      {formatRate(pricesDebt ? quote.rate : 1 / quote.rate)}
     </span>
+  )
+  return (
+    <>
+      {priced && counted ? (
+        <>
+          You now offer to {verb} {priced} for {rate} {counted}
+        </>
+      ) : (
+        <>
+          You now offer to {verb} at {rate} {unit}
+        </>
+      )}
+      {quote.floored && ' (minimum spread)'}
+    </>
   )
 }
 
@@ -810,11 +855,15 @@ export function SpreadField({
         </div>
       </div>
       {input}
-      <span className="mt-1 block space-y-0.5 text-xs text-faint">
-        {preview && <span className="block">{preview}</span>}
-        <span className="block">{hint}</span>
-        {reason && <span className="block">{reason}</span>}
-      </span>
+      {/* The offer is the line the operator reads, so it is the big one. The
+          hint only explains the input, and stands in when there is no live
+          mid to quote against. */}
+      {preview ? (
+        <span className="mt-1.5 block text-base font-bold text-ink">{preview}</span>
+      ) : (
+        <span className="mt-1 block text-xs text-faint">{hint}</span>
+      )}
+      {reason && <span className="mt-1 block text-xs text-faint">{reason}</span>}
     </div>
   )
 }

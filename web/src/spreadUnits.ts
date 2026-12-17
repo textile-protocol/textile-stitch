@@ -34,30 +34,66 @@ export function absoluteUnit(label: string): string {
 }
 
 /**
- * A side's field label and hint. Both say who trades: "Buy spread" alone reads
- * as the taker's buy as easily as the bot's, and the two are opposite sides.
- * `token` is the collateral, or null on a pool with no symbols. Settings and
- * the add-bot wizard both take their wording from here, so they can't drift.
+ * How a pool's quote is read out loud at `mid` (the feed's own number, debt
+ * per collateral).
+ *
+ * Operators quote local currency per dollar, so the rate shown is whichever
+ * way up is at least 1, and the token it prices is the dollar-ish one. On a
+ * forward pool (cNGN / USDT) that is the DEBT: 1,510.39 cNGN per USDT. On a
+ * reversed pool (USDT / cNGN) the feed already publishes it that way up, so
+ * the same rate prices the COLLATERAL and nothing is turned round.
+ *
+ * `unit` is for display only. The absolute-offset unit stays `absoluteUnit`,
+ * collateral per debt, because that is what the backend takes.
  */
-export function sideText(side: Side, token: string | null): { label: string; hint: string } {
-  if (side === 'buy')
-    return token
-      ? {
-          label: `Spread when the bot buys ${token}`,
-          hint: `A taker is selling ${token}. The bot's edge over the mid on that fill.`,
-        }
-      : {
-          label: 'Spread when the bot buys',
-          hint: "A taker is selling. The bot's edge over the mid on that fill.",
-        }
-  return token
+export function quoteWording(
+  symbols: { collateral: string; debt: string } | null,
+  mid: number,
+): { pricesDebt: boolean; priced: string | null; counted: string | null; unit: string } {
+  const pricesDebt = mid <= 1
+  const priced = symbols ? (pricesDebt ? symbols.debt : symbols.collateral) : null
+  const counted = symbols ? (pricesDebt ? symbols.collateral : symbols.debt) : null
+  return {
+    pricesDebt,
+    priced,
+    counted,
+    unit: counted && priced ? `${counted} per ${priced}` : pricesDebt ? 'collateral per debt' : 'debt per collateral',
+  }
+}
+
+/**
+ * A side's field label and hint, named after the token the rate prices.
+ *
+ * `side` is the bot's side of the COLLATERAL, which is what the config
+ * stores. On a pool whose rate reads soft per hard (cNGN per USDT) the rate
+ * prices the DEBT, so the bot buying cNGN is the bot selling USDT, and that
+ * is the side an operator quotes: `flipped` turns the verb round and `token`
+ * is then the debt. Left alone (`flipped` false, `token` the collateral) the
+ * wording stays on the collateral, for a pool already quoted that way
+ * (3,400 USDT per XAUt).
+ *
+ * Both say who trades: "Buy spread" alone reads as the taker's buy as easily
+ * as the bot's, and the two are opposite sides. `token` is null on a pool
+ * with no symbols. Settings and the add-bot wizard both take their wording
+ * from here, so they can't drift.
+ */
+export function sideText(
+  side: Side,
+  token: string | null,
+  flipped = false,
+): { label: string; hint: string } {
+  // What the bot does with `token`, which is the other way round from what it
+  // does with the collateral when the rate prices the debt.
+  const bot = (side === 'buy') === flipped ? 'sells' : 'buys'
+  const name = token ?? (flipped ? 'the debt token' : 'the collateral')
+  return bot === 'buys'
     ? {
-        label: `Spread when the bot sells ${token}`,
-        hint: `A taker is buying ${token}. The bot's edge over the mid on that fill.`,
+        label: `Spread when the bot buys ${name}`,
+        hint: `A taker is selling ${name}. How much less than the mid the bot pays for it.`,
       }
     : {
-        label: 'Spread when the bot sells',
-        hint: "A taker is buying. The bot's edge over the mid on that fill.",
+        label: `Spread when the bot sells ${name}`,
+        hint: `A taker is buying ${name}. How much more than the mid the bot charges for it.`,
       }
 }
 
