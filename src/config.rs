@@ -5439,6 +5439,13 @@ mod tests {
                 "{pair} is restamped on a cron and needs the margin"
             );
         }
+        // A private pair's keyed URL (`/price?pair=idr-usdt-xe&key=…`) is
+        // still read by its pair: XE is collected once a minute and stamped
+        // with XE's own minute, so it needs the sampler window too.
+        assert_eq!(
+            with(&format!("{host}&pair=idr-usdt-xe&key=k_123")),
+            RFQ_MAX_STALENESS_SECS
+        );
         // A feed that names no pair is not Textile's `/price`, so we have no
         // cadence to reason from and must not widen it.
         assert_eq!(with(host), RFQ_DEFAULT_STALENESS_SECS);

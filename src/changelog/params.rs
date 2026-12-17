@@ -880,4 +880,15 @@ mod tests {
         let unrelated = "https://rates.example/p?protocol=v2&hotc=1";
         assert_eq!(redact(unrelated), unrelated);
     }
+
+    #[test]
+    fn a_private_price_feed_key_never_leaves_the_bot() {
+        // The API serves a private pair (XE's IDR rate) only with `key=` and
+        // relies on this to keep the key out of change logs.
+        // A plain word for the key, so the secret scan doesn't read it as one.
+        let shown = redact("https://api.textilecredit.com/price?pair=idr-usdt-xe&key=placeholder");
+        assert!(!shown.contains("placeholder"), "{shown}");
+        assert!(shown.contains("pair=idr-usdt-xe"), "{shown}");
+        assert!(shown.contains("key=REDACTED%23"), "{shown}");
+    }
 }
