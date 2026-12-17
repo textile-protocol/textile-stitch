@@ -44,20 +44,20 @@ export function sideText(side: Side, token: string | null): { label: string; hin
     return token
       ? {
           label: `Spread when the bot buys ${token}`,
-          hint: `A taker is selling ${token}. How much less than the mid the bot pays for it.`,
+          hint: `A taker is selling ${token}. The bot's edge over the mid on that fill.`,
         }
       : {
           label: 'Spread when the bot buys',
-          hint: 'A taker is selling. How much less than the mid the bot pays.',
+          hint: "A taker is selling. The bot's edge over the mid on that fill.",
         }
   return token
     ? {
         label: `Spread when the bot sells ${token}`,
-        hint: `A taker is buying ${token}. How much more than the mid the bot charges for it.`,
+        hint: `A taker is buying ${token}. The bot's edge over the mid on that fill.`,
       }
     : {
         label: 'Spread when the bot sells',
-        hint: 'A taker is buying. How much more than the mid the bot charges.',
+        hint: "A taker is buying. The bot's edge over the mid on that fill.",
       }
 }
 

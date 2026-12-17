@@ -700,14 +700,15 @@ function SpreadPreview({
   if (mid === null || spread.value.trim() === '') return null
   const quote = sideQuote(side, spread, mid, minSpreadBps)
   if (!quote) return <span className="text-warning">This spread doesn't price at the current mid.</span>
-  // "Pays less" and "charges more", not "below" and "above": in collateral per
-  // debt the bid is the higher number, so "below mid" sat next to a rate above it.
+  // "Wide of the mid", not "less" or "more": the rate shown is collateral per
+  // debt, where the bid is the HIGHER number, so "pays 10 bps less than the
+  // mid" printed next to a rate above the mid read upside down. The distance
+  // is what the spread sets; which side is which the label already says.
   return (
     <span className="tabular-nums">
       The bot {side === 'buy' ? 'buys' : 'sells'} at{' '}
       <span className="font-bold text-muted">{formatRate(quote.rate)}</span> {unit} ·{' '}
-      {side === 'buy' ? 'pays' : 'charges'} {quote.bps.toFixed(1)} bps{' '}
-      {side === 'buy' ? 'less' : 'more'} than the mid
+      {quote.bps.toFixed(1)} bps wide of the mid
       {quote.floored && ' (minimum spread)'}
     </span>
   )

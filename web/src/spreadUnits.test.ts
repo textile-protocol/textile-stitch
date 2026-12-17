@@ -36,11 +36,11 @@ describe('sideText', () => {
   it('says the bot is the one buying or selling, and what', () => {
     expect(sideText('buy', 'wCOP')).toEqual({
       label: 'Spread when the bot buys wCOP',
-      hint: 'A taker is selling wCOP. How much less than the mid the bot pays for it.',
+      hint: "A taker is selling wCOP. The bot's edge over the mid on that fill.",
     })
     expect(sideText('sell', 'wCOP')).toEqual({
       label: 'Spread when the bot sells wCOP',
-      hint: 'A taker is buying wCOP. How much more than the mid the bot charges for it.',
+      hint: "A taker is buying wCOP. The bot's edge over the mid on that fill.",
     })
   })
   it('still names the bot on a pool with no symbols', () => {
