@@ -6630,6 +6630,16 @@ mod tests {
         })
         .await
         .expect("desk price returns after polling a fresh live response");
+        // The wait above can outlast the inventory reading taken when the
+        // engine was built (`INVENTORY_TTL_SECS`): a poll that still sees the
+        // desk disabled puts the next one 3-4 s out. Read it again, as the
+        // running bot's refresh loop would have.
+        let ten_k = U256::from(10_000_000_000u64);
+        for token in [DEBT, COLLATERAL] {
+            engine
+                .inventory
+                .set(token.parse().unwrap(), ten_k, ten_k, unix_now());
+        }
         let recovered = quoted(&mut engine, exact_input_request("recovered"), &prices).await;
         assert!(atoms(&recovered.buy_amount) > atoms(&desk.buy_amount));
         task.abort();
